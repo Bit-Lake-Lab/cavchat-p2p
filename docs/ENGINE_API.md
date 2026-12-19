@@ -263,7 +263,8 @@ Control events come out first when both lanes have some.
 **Path reporting** (§4.3 step 3, §3.9): `path` is `direct` (the selected QUIC
 path is an IP path), `relay` (through an iroh relay) or `none`; `network` is
 `private` (loopback, RFC 1918, link-local, CGNAT `100.64.0.0/10`, ULA
-`fc00::/7`, IPv6 link-local) or `public`, for direct paths only (null on a
+`fc00::/7`, IPv6 link-local and the deprecated site-local `fec0::/10`, which
+Android emulators use) or `public`, for direct paths only (null on a
 relay); `rtt_ms` is iroh's estimate. The caller moves traffic to the iroh path
 only while `path` is `direct` and goes back to the relay after 10 s on
 `relay`.

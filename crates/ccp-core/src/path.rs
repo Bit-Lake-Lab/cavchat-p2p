@@ -59,9 +59,12 @@ fn private_v4(ip: Ipv4Addr) -> bool {
     ip.is_loopback() || ip.is_private() || ip.is_link_local() || (a == 100 && (64..128).contains(&b))
 }
 
+/// Loopback, ULA `fc00::/7`, link-local `fe80::/10` and the deprecated
+/// site-local `fec0::/10` (never routed globally; Android emulators and some
+/// old routers still hand it out).
 fn private_v6(ip: Ipv6Addr) -> bool {
     let first = ip.segments()[0];
-    ip.is_loopback() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+    ip.is_loopback() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80 || (first & 0xffc0) == 0xfec0
 }
 
 /// A connection's path at one moment.
@@ -134,6 +137,7 @@ mod tests {
             "100.127.255.254",
             "fd12::1",
             "fe80::1",
+            "fec0::5054:ff:fe12:3456",
             "::1",
             "::ffff:192.168.1.1",
         ] {
