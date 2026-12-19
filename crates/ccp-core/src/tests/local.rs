@@ -267,7 +267,12 @@ async fn revocation_and_expiry_end_live_sessions() {
     assert_eq!(client.event(stream_event("stream_closed", c)).await.json["code"], close::EXPIRED);
 
     // Sign-out: local_clear closes local sessions and turns the protocol off.
-    host.ok("local_clear", json!({})).await;
+    clock.set_unix(t);
+    let c = sid(&client.ok("dial_local", json!({ "endpoint_id": host.id, "addrs": [host.loopback()] })).await);
+    let h = sid(&host.event(kind("stream_opened")).await.json);
+    assert_eq!(host.ok("local_clear", json!({})).await["closed"], 1);
+    assert_eq!(host.event(stream_event("stream_closed", h)).await.json["reason"], "cleared");
+    assert_eq!(client.event(stream_event("stream_closed", c)).await.json["code"], close::REVOKED);
     let r = client.req("dial_local", json!({ "endpoint_id": host.id, "addrs": [host.loopback()] })).await;
     assert_eq!(r["ok"], false);
 }

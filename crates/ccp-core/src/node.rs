@@ -562,7 +562,8 @@ impl Node {
         let mut closed = 0;
         for s in self.streams.all() {
             if s.meta.alpn == Alpn::Local {
-                s.close(close::REVOKED, "revoked");
+                // The peer sees code 3: this side's identity is gone.
+                s.close(close::REVOKED, "cleared");
                 closed += 1;
             }
         }
