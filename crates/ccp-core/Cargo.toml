@@ -1,0 +1,28 @@
+[package]
+name = "ccp-core"
+description = "Direct connections engine for CavCode remote sessions on iroh: allowlisted path streams, account certificates, DNS-SD discovery"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+iroh.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+bytes.workspace = true
+n0-future.workspace = true
+base64.workspace = true
+tokio = { workspace = true, features = ["sync", "macros", "rt", "time"] }
+tokio-util = { version = "0.7", default-features = false }
+# Already in the tree through iroh's tls-ring: ECDSA P-256, HMAC, HKDF, AES-GCM, randomness.
+ring = "0.17"
+
+[dev-dependencies]
+iroh = { workspace = true, features = ["test-utils"] }
+iroh-relay = { version = "=1.4.1", features = ["server"] }
+tokio = { workspace = true, features = ["full", "test-util"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
