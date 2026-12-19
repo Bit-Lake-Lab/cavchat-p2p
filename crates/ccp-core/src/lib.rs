@@ -37,6 +37,9 @@ pub mod stream;
 pub mod throttle;
 pub mod util;
 
+#[cfg(test)]
+mod tests;
+
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
 
