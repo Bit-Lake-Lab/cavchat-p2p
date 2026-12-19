@@ -10,7 +10,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use iroh::RelayMode;
 use iroh::tls::CaTlsConfig;
 use serde_json::{Value, json};
 
@@ -50,7 +49,10 @@ impl Dev {
             p.extend(e.clone());
         }
         let opts = match &net {
-            Net::Loopback => StartOptions { customize: Box::new(|b| b.relay_mode(RelayMode::Disabled)) },
+            Net::Loopback => {
+                params["no_relays"] = json!(true);
+                StartOptions::default()
+            }
             Net::Relay(url) => {
                 params["relays"] = json!([url]);
                 StartOptions { customize: Box::new(|b| b.ca_tls_config(CaTlsConfig::insecure_skip_verify())) }

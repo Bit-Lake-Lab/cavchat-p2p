@@ -241,8 +241,7 @@ async fn shutdown_closes_streams_and_allows_a_new_start() {
     client.event(stream_event("stream_closed", c)).await;
     assert_eq!(host.req("status", json!({})).await["started"], false);
     assert_eq!(host.req("allow", json!({ "endpoint_id": client.id, "offer": "o" })).await["code"], "NOT_STARTED");
-    let opts = StartOptions { customize: Box::new(|b| b.relay_mode(RelayMode::Disabled)) };
-    let r = host.engine.dispatch("start", json!({ "role": "host" }), None, opts).await.unwrap();
+    let r = host.ok("start", json!({ "role": "host", "no_relays": true })).await;
     assert_ne!(r["endpoint_id"], host.id, "a new key without secret_key");
     assert!(r["secret_key"].is_string());
     host.ok("shutdown", json!({})).await;

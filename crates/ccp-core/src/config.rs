@@ -147,6 +147,8 @@ pub struct StartConfig {
     pub role: Role,
     pub secret_key: Option<SecretKey>,
     pub relays: Vec<RelayUrl>,
+    /// No relays at all: direct addresses only (local network, tests).
+    pub no_relays: bool,
     /// Host: UDP port for both IPv4 and IPv6 (0 or absent: one picked).
     pub port: u16,
 }
@@ -160,7 +162,15 @@ impl StartConfig {
                 .and_then(|n| u16::try_from(n).ok())
                 .ok_or_else(|| EngineError::invalid("port must be 0 to 65535"))?,
         };
-        Ok(Self { role: role(p)?, secret_key: secret_key(p)?, relays: relays(p)?, port })
+        let no_relays = match p.get("no_relays") {
+            None | Some(Value::Null) => false,
+            Some(v) => v.as_bool().ok_or_else(|| EngineError::invalid("no_relays must be true or false"))?,
+        };
+        let relays = relays(p)?;
+        if no_relays && !relays.is_empty() {
+            return Err(EngineError::invalid("relays and no_relays together"));
+        }
+        Ok(Self { role: role(p)?, secret_key: secret_key(p)?, relays, no_relays, port })
     }
 }
 
@@ -178,6 +188,9 @@ mod tests {
         assert!(c.secret_key.is_none());
         assert!(StartConfig::parse(&json!({ "role": "server" })).is_err());
         assert!(StartConfig::parse(&json!({ "role": "client", "relays": ["ftp://x"] })).is_err());
+        assert!(StartConfig::parse(&json!({ "role": "client", "no_relays": true })).unwrap().no_relays);
+        let both = json!({ "role": "client", "no_relays": true, "relays": ["https://relay.example.com"] });
+        assert!(StartConfig::parse(&both).is_err());
         assert!(StartConfig::parse(&json!({ "role": "client", "secret_key": "AAAA" })).is_err());
         let key = crate::util::b64url(&[1u8; 32]);
         let c = StartConfig::parse(&json!({ "role": "client", "secret_key": key })).unwrap();

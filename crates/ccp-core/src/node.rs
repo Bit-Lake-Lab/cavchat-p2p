@@ -99,7 +99,13 @@ impl Node {
         let generated = cfg.secret_key.is_none();
         let secret = cfg.secret_key.clone().unwrap_or_else(SecretKey::generate);
         let gate = Arc::new(GateState::new(cfg.role, clock.clone(), events.clone()));
-        let relay_mode = if cfg.relays.is_empty() { RelayMode::Default } else { RelayMode::custom(cfg.relays.clone()) };
+        let relay_mode = if cfg.no_relays {
+            RelayMode::Disabled
+        } else if cfg.relays.is_empty() {
+            RelayMode::Default
+        } else {
+            RelayMode::custom(cfg.relays.clone())
+        };
         let alpns = match cfg.role {
             Role::Host => vec![ALPN_PATH.to_vec()],
             Role::Client => Vec::new(),
