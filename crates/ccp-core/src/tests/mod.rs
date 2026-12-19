@@ -1,6 +1,8 @@
 //! End-to-end tests: several engines in one process, over loopback or a
 //! local iroh relay, and the cross-language vectors.
 
+// iOS has no multicast DNS in the engine (NWBrowser feeds records in).
+#[cfg(not(target_os = "ios"))]
 mod discovery;
 mod local;
 mod path;

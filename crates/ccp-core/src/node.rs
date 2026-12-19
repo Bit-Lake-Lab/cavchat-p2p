@@ -15,7 +15,9 @@ use tokio_util::sync::CancellationToken;
 use crate::cert::{Authorities, Role, key_b64, proof_input};
 use crate::clock::Clock;
 use crate::config::StartConfig;
-use crate::discovery::{Discovery, RawRecord, crypto};
+#[cfg(not(target_os = "ios"))]
+use crate::discovery::crypto;
+use crate::discovery::{Discovery, RawRecord};
 use crate::error::{EngineError, Result, code};
 use crate::events::EventSink;
 use crate::gate::{ALPN_LOCAL, ALPN_PATH, Alpn, Gate, GateState, close};
