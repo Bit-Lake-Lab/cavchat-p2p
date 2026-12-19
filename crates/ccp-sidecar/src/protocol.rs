@@ -90,9 +90,10 @@ fn decode_data(s: &str) -> Result<Bytes, EngineError> {
     ccp_core::util::b64_decode_lenient(s).map(Bytes::from).ok_or_else(|| EngineError::invalid("data is not base64"))
 }
 
-/// Runs one command line. Commands run concurrently, except that `write`
-/// is queued on its stream before the next line is read, so writes keep
-/// stdin order.
+/// Runs one command line. Commands run in stdin order; those that wait on
+/// the network run concurrently ([`runs_concurrently`]); `write` is queued
+/// on its stream before the next line is read, and replies once QUIC took
+/// the bytes.
 pub async fn handle(engine: &Engine, line: &[u8], out: &mpsc::Sender<String>) {
     let msg: Value = match serde_json::from_slice(line) {
         Ok(v @ Value::Object(_)) => v,
@@ -142,12 +143,24 @@ pub async fn handle(engine: &Engine, line: &[u8], out: &mpsc::Sender<String>) {
         return;
     }
 
-    let engine = engine.clone();
-    let out = out.clone();
-    tokio::spawn(async move {
-        let result = engine.request_value(&method, params, data).await;
-        let _ = out.send(reply(&id, result)).await;
-    });
+    if runs_concurrently(&method) {
+        let engine = engine.clone();
+        let out = out.clone();
+        tokio::spawn(async move {
+            let result = engine.request_value(&method, params, data).await;
+            let _ = out.send(reply(&id, result)).await;
+        });
+        return;
+    }
+    let result = engine.request_value(&method, params, data).await;
+    let _ = out.send(reply(&id, result)).await;
+}
+
+/// Commands that wait on the network (or on a stream's queued writes) run
+/// beside the others; everything else runs in stdin order, so `start`
+/// followed by `allow` just works.
+fn runs_concurrently(method: &str) -> bool {
+    matches!(method, "dial_path" | "dial_local" | "addr" | "finish" | "network_changed")
 }
 
 async fn submit_write(

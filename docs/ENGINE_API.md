@@ -39,8 +39,8 @@ An engine is one iroh endpoint with one Ed25519 key, in one role:
 
 Every engine owns a tokio runtime (2 worker threads, `ccp-engine`).
 Commands may be sent from any thread and run concurrently; they block the
-calling thread until they finish (the sidecar runs them concurrently for its
-caller). Events come out of one queue: one thread polls it
+calling thread until they finish (the sidecar orders them for its caller,
+see [Sidecar](#sidecar)). Events come out of one queue: one thread polls it
 (`ccp_next_event`, `nextEvent`, or the sidecar's stdout).
 
 ## Commands
@@ -368,12 +368,14 @@ Event (has `type`, never `id`):
 ```
 
 - A line with `id` is a reply, any other line is an event.
-- Commands run concurrently: replies may come in any order. `write` is the
-  exception: it is queued on its stream before the next line is read, so
-  writes keep stdin order. When a stream's queue is full the sidecar stops
-  reading stdin until it drains: a caller that waits for each write's reply
-  before sending the next write to that stream never blocks the other
-  commands.
+- Commands run in stdin order (`start` then `allow` just works), except
+  those that wait on the network or a stream — `dial_path`, `dial_local`,
+  `addr`, `finish`, `network_changed` — which run beside the others, so their
+  replies may come later. `write` is queued on its stream before the next
+  line is read (writes keep stdin order) and replies once QUIC took the
+  bytes. When a stream's queue is full the sidecar stops reading stdin until
+  it drains: a caller that waits for each write's reply before sending the
+  next write to that stream never blocks the other commands.
 - Events are taken only as fast as stdout is read.
 - A line that is not a JSON object, or longer than 4 MiB, gets a reply with
   `id: null` (`INVALID_ARGS`, `TOO_LARGE`); the sidecar goes on.

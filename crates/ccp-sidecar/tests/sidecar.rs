@@ -119,10 +119,17 @@ fn unb64(s: &str) -> Vec<u8> {
 fn two_sidecars_carry_a_stream() {
     let mut host = Sidecar::spawn();
     let mut client = Sidecar::spawn();
-    let h = host.ok("start", json!({ "role": "host", "no_relays": true }));
     let c = client.ok("start", json!({ "role": "client", "no_relays": true }));
+    // Commands keep stdin order: start, allow and status without waiting.
+    let start = host.submit("start", json!({ "role": "host", "no_relays": true }), None);
+    let allow =
+        host.submit("allow", json!({ "endpoint_id": c["endpoint_id"], "offer": "o1", "channel": "ch_1" }), None);
+    let status = host.submit("status", json!({}), None);
+    let h = host.wait(|v| v["id"] == start);
+    assert_eq!(h["ok"], true, "{h}");
+    assert_eq!(host.wait(|v| v["id"] == allow)["entries"], 1);
+    assert_eq!(host.wait(|v| v["id"] == status)["allowlist"], 1);
     let port = h["port"].as_u64().unwrap();
-    host.ok("allow", json!({ "endpoint_id": c["endpoint_id"], "offer": "o1", "channel": "ch_1" }));
     let r = client.ok(
         "dial_path",
         json!({ "endpoint_id": h["endpoint_id"], "direct_addrs": [format!("127.0.0.1:{port}")], "tag": "remote-1" }),
