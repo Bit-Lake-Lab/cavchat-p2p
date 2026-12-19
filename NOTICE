@@ -1,0 +1,24 @@
+cavchat-p2p
+Copyright (c) 2026 Bit Lake Lab. Proprietary: see LICENSE.
+
+Design credit
+-------------
+The engine's structure follows the Neo Mambí P2P engine (neo_mambi_p2p,
+Bit Lake Lab): one iroh endpoint per process gated by EndpointHooks
+(before_connect / after_handshake), a JSON command and event surface shared
+by a C ABI with its own tokio runtime and JNI exports addressed by registry
+handles, cbindgen for the header, cargo-ndk for Android and the iOS static
+library pre-linked with `ld -r` so only the library's own symbols stay
+global. The code here was written for this project; no code derived from
+Pasalo is included.
+
+Vendored code
+-------------
+vendor/noq-udp is noq-udp 1.4.0 from crates.io, licensed MIT OR Apache-2.0
+(vendor/noq-udp/LICENSE-MIT, vendor/noq-udp/LICENSE-APACHE), with one change
+described in vendor/noq-udp/VENDORED.md.
+
+Dependencies
+------------
+iroh, ring, rustls, tokio, mdns-sd, serde and the other crates in Cargo.lock
+keep their own licences (MIT, Apache-2.0, ISC, BSD).
