@@ -21,6 +21,10 @@ tokio-util = { version = "0.7", default-features = false }
 # Already in the tree through iroh's tls-ring: ECDSA P-256, HMAC, HKDF, AES-GCM, randomness.
 ring = "0.17"
 
+# Multicast DNS. iOS browses with NWBrowser and feeds records in (discovery_feed).
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+mdns-sd = { version = "0.19", default-features = false, features = ["async"] }
+
 [dev-dependencies]
 iroh = { workspace = true, features = ["test-utils"] }
 iroh-relay = { version = "=1.4.1", features = ["server"] }

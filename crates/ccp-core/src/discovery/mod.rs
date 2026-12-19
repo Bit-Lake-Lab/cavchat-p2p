@@ -9,6 +9,8 @@
 //!   raw multicast needs an Apple entitlement).
 
 pub mod crypto;
+#[cfg(not(target_os = "ios"))]
+pub(crate) mod mdns;
 pub mod registry;
 
 use std::collections::HashMap;
