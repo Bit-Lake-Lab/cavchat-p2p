@@ -1,0 +1,26 @@
+[package]
+name = "ccp-ffi"
+description = "C ABI and JNI of the cavchat-p2p engine (ccp-core), with its own tokio runtime."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "ccp_ffi"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[features]
+default = []
+# Java_com_bitlakelab_cavchat_p2p_CcpNative_* exports for Android.
+jni = ["dep:jni"]
+
+[dependencies]
+ccp-core = { path = "../ccp-core" }
+bytes.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "time", "sync"] }
+jni = { version = "0.21", optional = true, default-features = false }
+
+[dev-dependencies]
+serde_json.workspace = true

@@ -1,0 +1,24 @@
+[package]
+name = "ccp-sidecar"
+description = "cavchat-p2p as a process: the engine's JSON surface as JSON lines on stdio."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "cavchat-p2p"
+path = "src/main.rs"
+
+[dependencies]
+ccp-core = { path = "../ccp-core" }
+bytes.workspace = true
+base64.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "io-std", "io-util", "macros", "sync", "time"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "std"] }
+
+[dev-dependencies]
+base64.workspace = true
