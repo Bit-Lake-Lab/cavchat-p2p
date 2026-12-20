@@ -13,7 +13,9 @@
 #     SHA256SUMS
 #
 # The desktop directory names are the ones CavCode's release uses for
-# cavs-mesh, so both sidecars ship the same way.
+# cavs-mesh, so both sidecars ship the same way. The macOS sidecars are
+# signed (ad hoc, hardened runtime, identifier cavchat-p2p) before
+# SHA256SUMS is written, so the hashes are those of what CavCode ships.
 #
 #   CCP_DIST          default /Volumes/Data/cavcode-dist/p2p
 #   CCP_SKIP          comma list of: desktop, android, ios, smoke
@@ -49,6 +51,16 @@ fi
 OUT="${CCP_DIST:-/Volumes/Data/cavcode-dist/p2p}/$COMMIT"
 
 skip() { [[ ",$CCP_SKIP," == *",$1,"* ]]; }
+
+# The macOS sidecars are signed here, before SHA256SUMS: ad hoc, with the
+# hardened runtime, no entitlements and a fixed identifier. The fixed
+# identifier makes the signature deterministic, so signing again (CavCode's
+# release does, with the same command) leaves the bytes and the hash
+# CavCode pins unchanged. Without it every signing gives a new hash.
+sign_darwin() {
+  codesign --force --sign - --options runtime --identifier cavchat-p2p "$1"
+  codesign --verify --strict "$1"
+}
 step() { printf '\n==> %s\n' "$*"; }
 
 mkdir -p "$OUT"
@@ -75,6 +87,7 @@ if ! skip desktop; then
     [[ "$target" == *windows* ]] && exe=cavchat-p2p.exe
     mkdir -p "$OUT/$dir"
     cp "target/$target/release/$exe" "$OUT/$dir/$exe"
+    if [[ "$dir" == darwin-* ]]; then sign_darwin "$OUT/$dir/$exe"; fi
     ls -l "$OUT/$dir/$exe"
   done
   host_bin="$OUT/darwin-$( [[ "$(uname -m)" == arm64 ]] && echo arm64 || echo x64 )/cavchat-p2p"
