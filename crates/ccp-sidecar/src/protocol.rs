@@ -9,6 +9,8 @@ use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt};
 use tokio::sync::mpsc;
 
+use crate::writers::Writers;
+
 /// Longest command line: a 2 MiB write in base64 and its envelope.
 pub const MAX_LINE: usize = 4 * 1024 * 1024;
 
@@ -90,27 +92,35 @@ fn decode_data(s: &str) -> Result<Bytes, EngineError> {
     ccp_core::util::b64_decode_lenient(s).map(Bytes::from).ok_or_else(|| EngineError::invalid("data is not base64"))
 }
 
-/// Runs one command line. Commands run in stdin order; those that wait on
-/// the network run concurrently ([`runs_concurrently`]); `write` is queued
-/// on its stream before the next line is read, and replies once QUIC took
-/// the bytes.
-pub async fn handle(engine: &Engine, line: &[u8], out: &mpsc::Sender<String>) {
-    let msg: Value = match serde_json::from_slice(line) {
+/// Whether a command's parameters carry secrets (the caller wipes the line).
+pub fn carries_secrets(method: &str) -> bool {
+    matches!(method, "start" | "local_config")
+}
+
+/// Runs one command line and returns its method. Commands run in stdin
+/// order; those that wait on the network run concurrently
+/// ([`runs_concurrently`]); `write` and `finish` go to their stream's queue
+/// ([`Writers`]) before the next line is read, and reply once QUIC took the
+/// bytes.
+pub async fn handle(engine: &Engine, writers: &Writers, line: &[u8], out: &mpsc::Sender<String>) -> Option<String> {
+    let mut msg: Value = match serde_json::from_slice(line) {
         Ok(v @ Value::Object(_)) => v,
         _ => {
             let _ = out.send(reply(&Value::Null, Err(EngineError::invalid("a line is one JSON object")))).await;
-            return;
+            return None;
         }
     };
     let id = msg.get("id").cloned().unwrap_or(Value::Null);
     let Some(method) = msg.get("method").and_then(Value::as_str).map(str::to_owned) else {
         let _ = out.send(reply(&id, Err(EngineError::invalid("method is required")))).await;
-        return;
+        return None;
     };
-    let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
+    // Taken, not copied: the engine wipes the secrets in it after `start`
+    // and `local_config`.
+    let params = msg.get_mut("params").map(Value::take).unwrap_or_else(|| json!({}));
     if !params.is_object() {
         let _ = out.send(reply(&id, Err(EngineError::invalid("params must be an object")))).await;
-        return;
+        return Some(method);
     }
     let data = match msg.get("data") {
         None | Some(Value::Null) => None,
@@ -118,63 +128,62 @@ pub async fn handle(engine: &Engine, line: &[u8], out: &mpsc::Sender<String>) {
             Ok(b) => Some(b),
             Err(e) => {
                 let _ = out.send(reply(&id, Err(e))).await;
-                return;
+                return Some(method);
             }
         },
         Some(_) => {
             let _ = out.send(reply(&id, Err(EngineError::invalid("data must be base64 text")))).await;
-            return;
+            return Some(method);
         }
     };
 
-    if method == "write" {
-        let submitted = submit_write(engine, &params, data).await;
-        let out = out.clone();
-        tokio::spawn(async move {
-            let result = match submitted {
-                Ok(done) => done
-                    .await
-                    .unwrap_or_else(|_| Err(EngineError::new(code::STREAM_CLOSED, "the stream is closed")))
-                    .map(|n| json!({ "written": n })),
-                Err(e) => Err(e),
-            };
-            let _ = out.send(reply(&id, result)).await;
-        });
-        return;
-    }
-
-    if runs_concurrently(&method) {
-        let engine = engine.clone();
-        let out = out.clone();
-        tokio::spawn(async move {
+    match method.as_str() {
+        "write" => match write_args(&params, data) {
+            Ok((stream_id, data)) => writers.write(id, stream_id, data).await,
+            Err(e) => {
+                let _ = out.send(reply(&id, Err(e))).await;
+            }
+        },
+        "finish" => match ccp_core::config::stream_id(&params) {
+            Ok(stream_id) => writers.finish(id, stream_id).await,
+            Err(e) => {
+                let _ = out.send(reply(&id, Err(e))).await;
+            }
+        },
+        m if runs_concurrently(m) => {
+            let engine = engine.clone();
+            let out = out.clone();
+            let method = method.clone();
+            tokio::spawn(async move {
+                let result = engine.request_value(&method, params, data).await;
+                let _ = out.send(reply(&id, result)).await;
+            });
+        }
+        _ => {
             let result = engine.request_value(&method, params, data).await;
             let _ = out.send(reply(&id, result)).await;
-        });
-        return;
+        }
     }
-    let result = engine.request_value(&method, params, data).await;
-    let _ = out.send(reply(&id, result)).await;
+    Some(method)
 }
 
-/// Commands that wait on the network (or on a stream's queued writes) run
-/// beside the others; everything else runs in stdin order, so `start`
-/// followed by `allow` just works.
+/// Commands that wait on the network run beside the others; everything
+/// else runs in stdin order, so `start` followed by `allow` just works.
 fn runs_concurrently(method: &str) -> bool {
-    matches!(method, "dial_path" | "dial_local" | "addr" | "finish" | "network_changed")
+    matches!(method, "dial_path" | "dial_local" | "addr" | "network_changed")
 }
 
-async fn submit_write(
-    engine: &Engine,
-    params: &Value,
-    data: Option<Bytes>,
-) -> ccp_core::Result<tokio::sync::oneshot::Receiver<ccp_core::Result<usize>>> {
+fn write_args(params: &Value, data: Option<Bytes>) -> ccp_core::Result<(u64, Bytes)> {
     let stream_id = ccp_core::config::stream_id(params)?;
     let data = match (data, params.get("data").and_then(Value::as_str)) {
         (Some(d), _) => d,
         (None, Some(s)) => decode_data(s)?,
         (None, None) => return Err(EngineError::invalid("nothing to write: give data")),
     };
-    engine.write_submit(stream_id, data).await
+    if data.len() > ccp_core::stream::MAX_WRITE {
+        return Err(EngineError::new(code::TOO_LARGE, "a write is at most 2 MiB"));
+    }
+    Ok((stream_id, data))
 }
 
 #[cfg(test)]

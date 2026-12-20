@@ -1,8 +1,15 @@
-//! The running engine: one iroh `Endpoint` with the gate, the accept loop,
-//! dials, the local identity, discovery and the periodic sweep.
+//! The running engine: the path endpoint (the device key) and the local
+//! endpoints (ephemeral keys), each with its gate and accept loop; dials, the
+//! local identity, discovery and the periodic sweep.
+//!
+//! Every endpoint drains its incoming attempts: one that serves nothing (all
+//! of a client's) drops each attempt unanswered, so nothing queues in iroh.
+//! Serving endpoints screen each attempt before the handshake
+//! (`admission.rs`).
 
 use std::collections::HashSet;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -12,27 +19,30 @@ use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
+use crate::admission::{self, Admission, Counters, Decision, Outcome, Source, Ticket};
+use crate::allowlist::Allowlist;
 use crate::cert::{Authorities, Role, key_b64, proof_input};
 use crate::clock::Clock;
 use crate::config::StartConfig;
-#[cfg(not(target_os = "ios"))]
-use crate::discovery::crypto;
-use crate::discovery::{Discovery, RawRecord};
+use crate::discovery::{Discovery, RawRecord, crypto};
 use crate::error::{EngineError, Result, code};
 use crate::events::EventSink;
-use crate::gate::{ALPN_LOCAL, ALPN_PATH, Alpn, Gate, GateState, close};
-use crate::local::{self, EXCHANGE_TIMEOUT, LocalIdentity};
-use crate::stream::{self, StreamMeta, StreamTable};
+use crate::gate::{ALPN_PATH, Alpn, Gate, GateState, Scope, close};
+use crate::local::{self, EXCHANGE_TIMEOUT, ExchangeError, LocalIdentity};
+use crate::local_endpoint::{LocalEndpoint, LocalSet, free_port};
+use crate::path::{Network, PathState, classify};
+use crate::stream::{self, Refusal, StreamMeta, StreamTable};
 use crate::util::{b64url, short};
 use crate::{lock, read, write};
 
-/// Incoming QUIC handshakes in progress at most.
-const MAX_HANDSHAKES: usize = 64;
-/// An incoming handshake must finish within this.
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// An incoming handshake from an IP address must finish within this.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
+/// One carried by a relay (the relay authenticated the peer; the path is
+/// longer).
+const HANDSHAKE_TIMEOUT_RELAY: Duration = Duration::from_secs(6);
 /// A path client must open its stream within this after the handshake.
 const ACCEPT_STREAM_TIMEOUT: Duration = Duration::from_secs(5);
-/// Sweep of expiries, throttles and discovery epochs.
+/// Sweep of expiries, throttles, local endpoints and discovery epochs.
 const TICK: Duration = Duration::from_secs(1);
 /// Per-stream receive window (two frames of 1 MiB in flight).
 const STREAM_WINDOW: u32 = 2 * 1024 * 1024;
@@ -56,12 +66,43 @@ struct MdnsState {
     browsing: Option<CancellationToken>,
 }
 
+/// What an endpoint's accept loop does with an attempt.
+#[derive(Clone)]
+enum Serve {
+    /// Drop it unanswered (clients).
+    Nothing,
+    /// The host's path endpoint.
+    Path,
+    /// A host's local endpoint.
+    Local(Arc<LocalEndpoint>),
+}
+
+/// A record the host advertises now.
+#[cfg(not(target_os = "ios"))]
+#[derive(Debug, Clone)]
+struct Advert {
+    instance: String,
+    host: String,
+    fullname: String,
+    endpoint: EndpointId,
+}
+
 pub(crate) struct Node {
+    /// The path endpoint, with the device key.
     pub endpoint: Endpoint,
     pub role: Role,
     pub gate: Arc<GateState>,
     pub streams: Arc<StreamTable>,
     identity: RwLock<Option<Arc<LocalIdentity>>>,
+    /// The local endpoints: the current one and those draining.
+    locals: Mutex<LocalSet>,
+    /// One local endpoint is made at a time.
+    rotating: tokio::sync::Mutex<()>,
+    /// Handshakes in progress on the path endpoint.
+    path_admission: Arc<Admission>,
+    counters: Counters,
+    /// Host: whether the path endpoint offers its ALPN (an offer is open).
+    path_open: AtomicBool,
     discovery: Discovery,
     /// The instance name advertised now, if any.
     advertised: Mutex<Option<String>>,
@@ -72,7 +113,7 @@ pub(crate) struct Node {
     cancel: CancellationToken,
 }
 
-fn transport() -> QuicTransportConfig {
+pub(crate) fn transport() -> QuicTransportConfig {
     QuicTransportConfig::builder()
         .stream_receive_window(VarInt::from_u32(STREAM_WINDOW))
         .receive_window(VarInt::from_u32(2 * STREAM_WINDOW))
@@ -83,15 +124,13 @@ fn transport() -> QuicTransportConfig {
         .build()
 }
 
-/// A UDP port free on IPv4 now (the host binds IPv4 and IPv6 on it, so the
-/// one port DNS-SD advertises fits both).
-fn free_port() -> Option<u16> {
-    UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?.local_addr().ok().map(|a| a.port())
+fn close_conn(conn: &Connection, code: u32, reason: &str) {
+    conn.close(VarInt::from_u32(code), reason.as_bytes());
 }
 
 impl Node {
-    /// Binds the endpoint. Returns the node and the secret key when it was
-    /// generated here.
+    /// Binds the path endpoint. Returns the node and the secret key when it
+    /// was generated here.
     pub async fn start(
         cfg: StartConfig,
         events: EventSink,
@@ -108,17 +147,16 @@ impl Node {
         } else {
             RelayMode::custom(cfg.relays.clone())
         };
-        let alpns = match cfg.role {
-            Role::Host => vec![ALPN_PATH.to_vec()],
-            Role::Client => Vec::new(),
-        };
         let build = |port: Option<u16>| -> Result<Builder> {
+            // No ALPN until an offer is open (host) or ever (client): a
+            // handshake fails at ALPN negotiation, before the server shows
+            // its key (DIRECT.md §5.1).
             let mut b = Endpoint::builder(presets::Minimal)
                 .secret_key(secret.clone())
-                .alpns(alpns.clone())
+                .alpns(Vec::new())
                 .relay_mode(relay_mode.clone())
                 .transport_config(transport())
-                .hooks(Gate(gate.clone()));
+                .hooks(Gate { state: gate.clone(), scope: Scope::Path });
             if let Some(p) = port {
                 let bad = |_| EngineError::new(code::BIND_FAILED, "invalid bind address");
                 b = b
@@ -152,6 +190,11 @@ impl Node {
             gate,
             streams: Arc::new(StreamTable::default()),
             identity: RwLock::new(None),
+            locals: Mutex::new(LocalSet::default()),
+            rotating: tokio::sync::Mutex::new(()),
+            path_admission: Admission::new(admission::PATH),
+            counters: Counters::default(),
+            path_open: AtomicBool::new(false),
             discovery: Discovery::default(),
             advertised: Mutex::new(None),
             #[cfg(not(target_os = "ios"))]
@@ -160,9 +203,8 @@ impl Node {
             clock,
             cancel: CancellationToken::new(),
         });
-        if node.role == Role::Host {
-            tokio::spawn(node.clone().accept_loop());
-        }
+        let serve = if node.role == Role::Host { Serve::Path } else { Serve::Nothing };
+        tokio::spawn(node.clone().accept_loop(node.endpoint.clone(), serve, node.cancel.child_token()));
         tokio::spawn(node.clone().addr_loop());
         tokio::spawn(node.clone().tick_loop());
         tracing::debug!(endpoint = %short(&node.endpoint.id()), role = node.role.as_str(), "engine started");
@@ -173,7 +215,7 @@ impl Node {
         self.endpoint.id()
     }
 
-    /// The UDP port (IPv4 first).
+    /// The path endpoint's UDP port (IPv4 first).
     pub fn port(&self) -> u16 {
         let socks = self.endpoint.bound_sockets();
         socks.iter().find(|s| s.is_ipv4()).or(socks.first()).map_or(0, |s| s.port())
@@ -207,6 +249,10 @@ impl Node {
         for s in self.streams.all() {
             s.close(close::SHUTDOWN, "shutdown");
         }
+        let locals = lock(&self.locals).take_all();
+        for l in locals {
+            l.close().await;
+        }
         let _ = timeout(Duration::from_secs(3), self.endpoint.close()).await;
         tracing::debug!("engine stopped");
     }
@@ -239,13 +285,19 @@ impl Node {
         v["port"] = json!(self.port());
         v["streams"] = json!(self.streams.len());
         v["allowlist"] = json!(lock(&self.gate.allowlist).len());
+        let endpoints = lock(&self.locals).to_json();
         v["local"] = match &identity {
             Some(i) => json!({
                 "configured": true, "acct": i.payload.acct, "dev": i.payload.dev, "sid": i.payload.sid,
                 "exp": i.payload.exp, "discovery": i.discovery_key.is_some(), "revoked": i.revoked.len(),
+                "endpoints": endpoints,
             }),
-            None => json!({ "configured": false }),
+            None => json!({ "configured": false, "endpoints": endpoints }),
         };
+        let mut incoming = self.counters.to_json();
+        let local_handshakes: usize = lock(&self.locals).all().map(|l| l.admission.in_progress()).sum();
+        incoming["handshakes"] = json!(self.path_admission.in_progress() + local_handshakes);
+        v["incoming"] = incoming;
         v["advertising"] = json!(lock(&self.advertised).clone());
         #[cfg(not(target_os = "ios"))]
         {
@@ -291,154 +343,265 @@ impl Node {
                 _ = sleep(TICK) => {}
             }
             self.sweep();
+            self.rotate_local().await;
         }
     }
 
-    /// Expiries: allowlist entries, throttles, local sessions past their
-    /// peer's certificate, discovery records of old epochs.
+    /// Expiries: allowlist entries (and with the last one the path ALPN),
+    /// throttles, local sessions whose peer no longer passes, discovery
+    /// records of old epochs; and the count of `rejected` events held back.
     pub fn sweep(&self) {
-        let now = self.clock.now();
-        let unix = self.clock.unix();
-        lock(&self.gate.allowlist).prune(now);
-        lock(&self.gate.throttle).prune(now);
-        for s in self.streams.all() {
-            if s.meta.peer.as_ref().is_some_and(|p| unix > p.exp) {
-                s.close(close::EXPIRED, "expired");
-            }
+        self.gate.prune();
+        self.sync_path_alpns(&lock(&self.gate.allowlist));
+        self.revalidate_local();
+        self.discovery.expire(self.clock.unix(), &self.events);
+        let held = self.gate.take_suppressed();
+        if held > 0 {
+            self.events.control(json!({ "type": "rejected_suppressed", "count": held }));
         }
-        self.discovery.expire(unix, &self.events);
     }
 
-    // ---- host: allowlist and incoming connections ----
+    // ---- incoming attempts ----
 
-    pub fn allow(&self, endpoint: EndpointId, offer: &str, channel: Option<&str>, ttl: Duration) -> Result<Value> {
-        self.require_role(Role::Host)?;
-        let now = self.clock.now();
-        let n = lock(&self.gate.allowlist)
-            .add(endpoint, offer, channel, now + ttl, now)
-            .map_err(|_| EngineError::new(code::LIMIT, "the allowlist is full"))?;
-        Ok(json!({ "entries": n }))
-    }
-
-    pub fn disallow(&self, p: &Value) -> Result<Value> {
-        self.require_role(Role::Host)?;
-        let mut list = lock(&self.gate.allowlist);
-        let removed = if let Some(o) = crate::config::opaque(p, "offer")? {
-            list.remove_offer(&o)
-        } else if let Some(c) = crate::config::opaque(p, "channel")? {
-            list.remove_channel(&c)
-        } else if p.get("endpoint_id").is_some() {
-            list.remove_endpoint(&crate::config::endpoint_field(p, "endpoint_id")?)
-        } else if p.get("all").and_then(Value::as_bool) == Some(true) {
-            list.clear()
-        } else {
-            return Err(EngineError::invalid("give offer, channel, endpoint_id or all: true"));
-        };
-        Ok(json!({ "removed": removed, "entries": list.len() }))
-    }
-
-    async fn accept_loop(self: Arc<Self>) {
-        let handshakes = Arc::new(tokio::sync::Semaphore::new(MAX_HANDSHAKES));
+    async fn accept_loop(self: Arc<Self>, endpoint: Endpoint, serve: Serve, stop: CancellationToken) {
         loop {
             let incoming = tokio::select! {
+                _ = stop.cancelled() => break,
                 _ = self.cancel.cancelled() => break,
-                i = self.endpoint.accept() => i,
+                i = endpoint.accept() => i,
             };
             let Some(incoming) = incoming else { break };
-            let Ok(permit) = handshakes.clone().try_acquire_owned() else {
-                incoming.refuse();
-                continue;
-            };
-            let node = self.clone();
-            tokio::spawn(async move {
-                let _permit = permit;
-                node.on_incoming(incoming).await;
-            });
+            match &serve {
+                Serve::Nothing => {
+                    incoming.ignore();
+                    self.counters.ignored();
+                }
+                Serve::Path => self.screen_path(incoming),
+                Serve::Local(le) => self.screen_local(le, incoming),
+            }
         }
     }
 
-    async fn on_incoming(self: Arc<Self>, incoming: Incoming) {
-        // The gate already ran in the handshake.
-        let Ok(Ok(conn)) = timeout(HANDSHAKE_TIMEOUT, incoming).await else { return };
-        match Alpn::from_bytes(conn.alpn()) {
-            Some(Alpn::Path) => self.on_path(conn).await,
-            Some(Alpn::Local) => self.on_local(conn).await,
-            None => conn.close(VarInt::from_u32(close::NOT_ALLOWED), b"not allowed"),
+    /// Counts an outcome; a refusal becomes a (rate-limited) `rejected`.
+    fn screened(&self, outcome: Outcome, alpn: Alpn) -> Option<(Incoming, Ticket)> {
+        self.counters.count(&outcome);
+        match outcome {
+            Outcome::Admitted(i, t) => Some((*i, t)),
+            Outcome::Retried => None,
+            // A throttled source gets no event: it would only make noise.
+            Outcome::Refused("throttled") => None,
+            Outcome::Refused(reason) | Outcome::Ignored(reason) => {
+                self.gate.rejected(None, Some(alpn), reason);
+                None
+            }
         }
+    }
+
+    fn screen_path(self: &Arc<Self>, incoming: Incoming) {
+        let gate = &self.gate;
+        let outcome = self.path_admission.screen(incoming, |_, src| match src {
+            // A relay tells who it carries: refuse strangers before any work.
+            Source::Relay(id) if !lock(&gate.allowlist).admits(&id, gate.clock.now()) => {
+                Some(Decision::Refuse("not_allowed"))
+            }
+            _ => None,
+        });
+        if let Some((incoming, ticket)) = self.screened(outcome, Alpn::Path) {
+            tokio::spawn(self.clone().on_path_incoming(incoming, ticket));
+        }
+    }
+
+    fn screen_local(self: &Arc<Self>, le: &Arc<LocalEndpoint>, incoming: Incoming) {
+        let gate = &self.gate;
+        let outcome = le.admission.screen(incoming, |addr, src| {
+            if !admission::is_private(addr) {
+                // Only this network: nothing goes back to anyone else.
+                Some(Decision::Ignore("not_private"))
+            } else if gate.source_refused(&src) {
+                Some(Decision::Refuse("throttled"))
+            } else {
+                None
+            }
+        });
+        if let Some((incoming, ticket)) = self.screened(outcome, Alpn::Local) {
+            tokio::spawn(self.clone().on_local_incoming(le.clone(), incoming, ticket));
+        }
+    }
+
+    async fn on_path_incoming(self: Arc<Self>, incoming: Incoming, ticket: Ticket) {
+        let wait =
+            if matches!(ticket.source(), Source::Relay(_)) { HANDSHAKE_TIMEOUT_RELAY } else { HANDSHAKE_TIMEOUT };
+        // The gate runs in the handshake.
+        let Ok(Ok(conn)) = timeout(wait, incoming).await else { return };
+        drop(ticket);
+        if Alpn::from_bytes(conn.alpn()) != Some(Alpn::Path) {
+            close_conn(&conn, close::NOT_ALLOWED, "not allowed");
+            return;
+        }
+        self.on_path(conn).await;
     }
 
     async fn on_path(&self, conn: Connection) {
         let remote = conn.remote_id();
         if !self.streams.has_room(&remote, Alpn::Path) {
-            conn.close(VarInt::from_u32(close::LIMIT), b"limit");
+            close_conn(&conn, close::LIMIT, "limit");
             return;
         }
         let (send, recv) = match timeout(ACCEPT_STREAM_TIMEOUT, conn.accept_bi()).await {
             Ok(Ok(s)) => s,
             _ => {
-                conn.close(VarInt::from_u32(close::TIMEOUT), b"timeout");
+                close_conn(&conn, close::TIMEOUT, "timeout");
                 return;
             }
         };
-        // The entry may have left (offer used or expired) since the handshake.
-        let offers = lock(&self.gate.allowlist).offers_for(&remote, self.clock.now());
-        if offers.is_empty() {
-            conn.close(VarInt::from_u32(close::NOT_ALLOWED), b"not allowed");
-            return;
+        let now = self.clock.now();
+        let mut meta = StreamMeta::path(remote, false, None);
+        {
+            let list = lock(&self.gate.allowlist);
+            meta.offers = list.offers_for(&remote, now);
+            meta.channels = list.channels_for(&remote, now);
         }
-        let meta = StreamMeta { alpn: Alpn::Path, endpoint: remote, dialed: false, tag: None, offers, peer: None };
-        if stream::open(&self.streams, &self.events, &self.cancel, conn.clone(), send, recv, meta).await.is_err() {
-            conn.close(VarInt::from_u32(close::LIMIT), b"limit");
-        }
+        // The entry may have left (offer used or expired) since the
+        // handshake; checked again under the table's lock.
+        let gate = &self.gate;
+        let admit = || -> std::result::Result<(), Refusal> {
+            if lock(&gate.allowlist).admits(&remote, gate.clock.now()) {
+                Ok(())
+            } else {
+                Err((close::NOT_ALLOWED, EngineError::new(code::STREAM_CLOSED, "no longer allowed")))
+            }
+        };
+        let _ = stream::open(&self.streams, &self.events, &self.cancel, conn, send, recv, meta, admit).await;
     }
 
-    async fn on_local(&self, conn: Connection) {
+    async fn on_local_incoming(self: Arc<Self>, le: Arc<LocalEndpoint>, incoming: Incoming, ticket: Ticket) {
+        let source = ticket.source();
+        let Ok(Ok(conn)) = timeout(HANDSHAKE_TIMEOUT, incoming).await else { return };
         let remote = conn.remote_id();
-        let (Some(slot), Some(identity)) = (self.gate.local_slot(), self.identity()) else {
-            conn.close(VarInt::from_u32(close::LIMIT), b"busy");
+        if Alpn::from_bytes(conn.alpn()) != Some(Alpn::Local) {
+            close_conn(&conn, close::NOT_ALLOWED, "not allowed");
+            return;
+        }
+        if !PathState::all_private(&conn) {
+            close_conn(&conn, close::NOT_ALLOWED, "not allowed");
+            self.gate.rejected(Some(&remote), Some(Alpn::Local), "not_private");
+            return;
+        }
+        let Some(identity) = self.identity() else {
+            close_conn(&conn, close::NOT_ALLOWED, "not allowed");
             return;
         };
         if !self.streams.has_room(&remote, Alpn::Local) {
-            conn.close(VarInt::from_u32(close::LIMIT), b"limit");
+            close_conn(&conn, close::LIMIT, "limit");
             return;
         }
+        let device = self.endpoint.secret_key().clone();
         let clock = self.clock.clone();
-        let result = timeout(EXCHANGE_TIMEOUT, local::host_exchange(&conn, &identity, || clock.unix()))
+        let result = timeout(EXCHANGE_TIMEOUT, local::host_exchange(&conn, &identity, &device, || clock.unix()))
             .await
-            .unwrap_or(Err(local::ExchangeError::Timeout));
-        drop(slot);
+            .unwrap_or(Err(ExchangeError::Timeout));
+        drop(ticket);
         match result {
             Ok((send, recv, peer)) => {
-                let meta = StreamMeta {
-                    alpn: Alpn::Local,
-                    endpoint: remote,
-                    dialed: false,
-                    tag: None,
-                    offers: vec![],
-                    peer: Some(peer),
-                };
-                if stream::open(&self.streams, &self.events, &self.cancel, conn.clone(), send, recv, meta)
-                    .await
-                    .is_err()
-                {
-                    conn.close(VarInt::from_u32(close::LIMIT), b"limit");
-                }
+                let cert = peer.cert.clone();
+                let meta = StreamMeta::local(remote, false, None, peer, le.id());
+                let admit = || self.recheck_local(&cert, Role::Client);
+                let _ = stream::open(&self.streams, &self.events, &self.cancel, conn, send, recv, meta, admit).await;
             }
             Err(e) => {
-                lock(&self.gate.throttle).record_failure(remote, self.clock.now());
-                conn.close(VarInt::from_u32(close::CERTIFICATE), b"certificate");
+                self.gate.record_local_failure(source);
+                close_conn(&conn, e.close_code(), e.reason());
                 tracing::debug!(peer = %short(&remote), reason = e.reason(), "local session refused");
-                self.events.control(json!({
-                    "type": "rejected", "endpoint_id": remote.to_string(), "alpn": "local", "reason": e.reason(),
-                }));
+                self.gate.rejected(Some(&remote), Some(Alpn::Local), e.reason());
             }
         }
+    }
+
+    // ---- host: allowlist ----
+
+    /// The path endpoint offers `cavcode/path/1` only while an offer is open
+    /// (DIRECT.md §5.1). Called with the allowlist locked, so changes apply
+    /// in order; open connections keep going.
+    fn sync_path_alpns(&self, list: &Allowlist) {
+        if self.role != Role::Host {
+            return;
+        }
+        let open = !list.is_empty();
+        if self.path_open.swap(open, Ordering::AcqRel) != open {
+            self.endpoint.set_alpns(if open { vec![ALPN_PATH.to_vec()] } else { Vec::new() });
+        }
+    }
+
+    pub fn allow(&self, endpoint: EndpointId, offer: &str, channel: Option<&str>, ttl: Duration) -> Result<Value> {
+        self.require_role(Role::Host)?;
+        let now = self.clock.now();
+        let mut list = lock(&self.gate.allowlist);
+        let n = list
+            .add(endpoint, offer, channel, now + ttl, now)
+            .map_err(|_| EngineError::new(code::LIMIT, "the allowlist is full"))?;
+        self.sync_path_alpns(&list);
+        Ok(json!({ "entries": n }))
+    }
+
+    /// Removes entries by offer, channel, endpoint or all; with
+    /// `close_open: true` also closes the path streams they admitted.
+    pub fn disallow(&self, p: &Value) -> Result<Value> {
+        self.require_role(Role::Host)?;
+        let close_open = match p.get("close_open") {
+            None | Some(Value::Null) => false,
+            Some(v) => v.as_bool().ok_or_else(|| EngineError::invalid("close_open must be true or false"))?,
+        };
+        let offer = crate::config::opaque(p, "offer")?;
+        let channel = crate::config::opaque(p, "channel")?;
+        let endpoint =
+            if p.get("endpoint_id").is_some() { Some(crate::config::endpoint_field(p, "endpoint_id")?) } else { None };
+        let all = p.get("all").and_then(Value::as_bool) == Some(true);
+        let (removed, entries) = {
+            let mut list = lock(&self.gate.allowlist);
+            let removed = if let Some(o) = &offer {
+                list.remove_offer(o)
+            } else if let Some(c) = &channel {
+                list.remove_channel(c)
+            } else if let Some(e) = &endpoint {
+                list.remove_endpoint(e)
+            } else if all {
+                list.clear()
+            } else {
+                return Err(EngineError::invalid("give offer, channel, endpoint_id or all: true"));
+            };
+            self.sync_path_alpns(&list);
+            (removed, list.len())
+        };
+        let mut closed = 0;
+        if close_open {
+            for s in self.streams.all() {
+                let m = &s.meta;
+                if m.alpn != Alpn::Path || m.dialed {
+                    continue;
+                }
+                let hit = if let Some(o) = &offer {
+                    m.offers.contains(o)
+                } else if let Some(c) = &channel {
+                    m.channels.contains(c)
+                } else if let Some(e) = &endpoint {
+                    m.endpoint == *e
+                } else {
+                    true
+                };
+                if hit {
+                    s.close(close::NOT_ALLOWED, "disallowed");
+                    closed += 1;
+                }
+            }
+        }
+        Ok(json!({ "removed": removed, "entries": entries, "closed": closed }))
     }
 
     // ---- client: dials ----
 
     async fn connect(
         &self,
+        endpoint: &Endpoint,
         target: EndpointId,
         addrs: Vec<TransportAddr>,
         alpn: Alpn,
@@ -449,7 +612,7 @@ impl Node {
         }
         let _guard = self.gate.dialing(target);
         let addr = EndpointAddr::from_parts(target, addrs);
-        match timeout(wait, self.endpoint.connect(addr, alpn.bytes())).await {
+        match timeout(wait, endpoint.connect(addr, alpn.bytes())).await {
             Err(_) => Err(EngineError::new(code::TIMEOUT, "could not connect in time")),
             Ok(Err(_)) => {
                 // The error's text can carry addresses: it stays out of the log.
@@ -475,25 +638,24 @@ impl Node {
         }
         let mut addrs: Vec<TransportAddr> = relay_url.into_iter().map(TransportAddr::Relay).collect();
         addrs.extend(direct.into_iter().map(TransportAddr::Ip));
-        let conn = self.connect(target, addrs, Alpn::Path, wait).await?;
+        let conn = self.connect(&self.endpoint, target, addrs, Alpn::Path, wait).await?;
         let (send, recv) = match timeout(ACCEPT_STREAM_TIMEOUT, conn.open_bi()).await {
             Ok(Ok(s)) => s,
             _ => {
-                conn.close(VarInt::from_u32(close::TIMEOUT), b"timeout");
+                close_conn(&conn, close::TIMEOUT, "timeout");
                 return Err(EngineError::new(code::UNREACHABLE, "could not open the stream"));
             }
         };
-        let meta = StreamMeta { alpn: Alpn::Path, endpoint: target, dialed: true, tag, offers: vec![], peer: None };
-        let s = stream::open(&self.streams, &self.events, &self.cancel, conn.clone(), send, recv, meta)
-            .await
-            .inspect_err(|_| conn.close(VarInt::from_u32(close::LIMIT), b"limit"))?;
+        let meta = StreamMeta::path(target, true, tag);
+        let s = stream::open(&self.streams, &self.events, &self.cancel, conn, send, recv, meta, || Ok(())).await?;
         Ok(s.describe())
     }
 
-    /// `cavcode/local/1`: dial a host found on this network, no relay, and run
-    /// the certificate exchange.
+    /// `cavcode/local/1`: dial, from this epoch's local endpoint and with no
+    /// relay, the local endpoint of a host found on this network (private
+    /// addresses only), and run the certificate exchange.
     pub async fn dial_local(
-        &self,
+        self: &Arc<Self>,
         target: EndpointId,
         addrs: Vec<SocketAddr>,
         wait: Duration,
@@ -503,34 +665,87 @@ impl Node {
         let identity = self
             .identity()
             .ok_or_else(|| EngineError::new(code::NOT_CONFIGURED, "local sessions need local_config first"))?;
+        let addrs: Vec<TransportAddr> =
+            addrs.into_iter().filter(|a| classify(a.ip()) == Network::Private).map(TransportAddr::Ip).collect();
+        if addrs.is_empty() {
+            return Err(EngineError::invalid("a local session dials private addresses only"));
+        }
         if !self.streams.has_room(&target, Alpn::Local) {
             return Err(EngineError::new(code::LIMIT, "too many streams"));
         }
-        let conn = self.connect(target, addrs.into_iter().map(TransportAddr::Ip).collect(), Alpn::Local, wait).await?;
+        let le = self.ensure_local(crypto::epoch(self.clock.unix())).await?;
+        let _dialing = le.dialing();
+        let conn = self.connect(&le.endpoint, target, addrs, Alpn::Local, wait).await?;
+        let device = self.endpoint.secret_key().clone();
         let clock = self.clock.clone();
-        let result = timeout(EXCHANGE_TIMEOUT, local::client_exchange(&conn, &identity, || clock.unix()))
+        let result = timeout(EXCHANGE_TIMEOUT, local::client_exchange(&conn, &identity, &device, || clock.unix()))
             .await
-            .unwrap_or(Err(local::ExchangeError::Timeout));
+            .unwrap_or(Err(ExchangeError::Timeout));
         let (send, recv, peer) = match result {
             Ok(r) => r,
             Err(e) => {
-                conn.close(VarInt::from_u32(close::CERTIFICATE), b"certificate");
+                close_conn(&conn, e.close_code(), e.reason());
                 tracing::debug!(peer = %short(&target), reason = e.reason(), "local host refused");
                 return Err(e.to_engine());
             }
         };
-        let meta =
-            StreamMeta { alpn: Alpn::Local, endpoint: target, dialed: true, tag, offers: vec![], peer: Some(peer) };
-        let s = stream::open(&self.streams, &self.events, &self.cancel, conn.clone(), send, recv, meta)
-            .await
-            .inspect_err(|_| conn.close(VarInt::from_u32(close::LIMIT), b"limit"))?;
+        let cert = peer.cert.clone();
+        let meta = StreamMeta::local(target, true, tag, peer, le.id());
+        let admit = || self.recheck_local(&cert, Role::Host);
+        let s = stream::open(&self.streams, &self.events, &self.cancel, conn, send, recv, meta, admit).await?;
         Ok(s.describe())
+    }
+
+    // ---- local endpoints ----
+
+    /// Whether local endpoints should exist: a host with local sessions
+    /// configured; a client with an identity (made on its first dial).
+    fn local_wanted(&self) -> bool {
+        match self.role {
+            Role::Host => self.gate.local_enabled.load(Ordering::Acquire),
+            Role::Client => self.identity().is_some(),
+        }
+    }
+
+    /// The local endpoint of `epoch`, made now if there is none.
+    async fn ensure_local(self: &Arc<Self>, epoch: i64) -> Result<Arc<LocalEndpoint>> {
+        let _one = self.rotating.lock().await;
+        if let Some(c) = lock(&self.locals).current().filter(|c| c.epoch == epoch) {
+            return Ok(c);
+        }
+        let le = LocalEndpoint::bind(self.role, self.gate.clone(), epoch).await?;
+        if !self.local_wanted() {
+            // Signed out meanwhile.
+            le.close().await;
+            return Err(EngineError::new(code::NOT_CONFIGURED, "local sessions are not configured"));
+        }
+        let serve = if self.role == Role::Host { Serve::Local(le.clone()) } else { Serve::Nothing };
+        tokio::spawn(self.clone().accept_loop(le.endpoint.clone(), serve, le.stop.clone()));
+        lock(&self.locals).install(le.clone(), self.clock.unix());
+        tracing::debug!(endpoint = %short(&le.id()), "local endpoint open");
+        Ok(le)
+    }
+
+    /// Per tick: a host makes the endpoint of a new epoch; replaced
+    /// endpoints stop accepting after their grace and close once idle.
+    async fn rotate_local(self: &Arc<Self>) {
+        let unix = self.clock.unix();
+        if self.role == Role::Host && self.local_wanted() {
+            let _ = self.ensure_local(crypto::epoch(unix)).await;
+        }
+        let streams = self.streams.all();
+        let idle =
+            lock(&self.locals).sweep(unix, |e| e.in_progress() || streams.iter().any(|s| s.meta.local == Some(e.id())));
+        for e in idle {
+            tracing::debug!(endpoint = %short(&e.id()), "local endpoint closed");
+            tokio::spawn(async move { e.close().await });
+        }
     }
 
     // ---- local identity ----
 
-    pub fn local_config(
-        &self,
+    pub async fn local_config(
+        self: &Arc<Self>,
         cert: &str,
         authorities: Authorities,
         revoked: HashSet<String>,
@@ -539,21 +754,25 @@ impl Node {
         let identity =
             LocalIdentity::new(cert, authorities, revoked, discovery_key, self.role, &self.id(), self.clock.unix())?;
         let p = identity.payload.clone();
-        *write(&self.identity) = Some(Arc::new(identity));
+        let previous = write(&self.identity).replace(Arc::new(identity));
         if self.role == Role::Host {
-            self.endpoint.set_alpns(vec![ALPN_PATH.to_vec(), ALPN_LOCAL.to_vec()]);
-            self.gate.local_enabled.store(true, std::sync::atomic::Ordering::Release);
+            self.gate.local_enabled.store(true, Ordering::Release);
+            if let Err(e) = self.ensure_local(crypto::epoch(self.clock.unix())).await {
+                self.gate.local_enabled.store(previous.is_some(), Ordering::Release);
+                *write(&self.identity) = previous;
+                return Err(e);
+            }
         }
-        let closed = self.close_revoked();
+        let closed = self.revalidate_local();
         Ok(json!({ "acct": p.acct, "dev": p.dev, "sid": p.sid, "role": p.role, "exp": p.exp, "closed": closed }))
     }
 
-    /// Sign-out: forget the identity, stop discovery, close local sessions.
+    /// Sign-out: forget the identity, stop discovery, close local sessions
+    /// and the local endpoints.
     pub fn local_clear(&self) -> Value {
         *write(&self.identity) = None;
         if self.role == Role::Host {
-            self.gate.local_enabled.store(false, std::sync::atomic::Ordering::Release);
-            self.endpoint.set_alpns(vec![ALPN_PATH.to_vec()]);
+            self.gate.local_enabled.store(false, Ordering::Release);
         }
         #[cfg(not(target_os = "ios"))]
         {
@@ -569,6 +788,10 @@ impl Node {
                 closed += 1;
             }
         }
+        let locals = lock(&self.locals).take_all();
+        for l in locals {
+            tokio::spawn(async move { l.close().await });
+        }
         json!({ "closed": closed })
     }
 
@@ -583,15 +806,45 @@ impl Node {
             next.revoked = revoked;
             *guard = Some(Arc::new(next));
         }
-        Ok(json!({ "closed": self.close_revoked() }))
+        Ok(json!({ "closed": self.revalidate_local() }))
     }
 
-    fn close_revoked(&self) -> usize {
-        let Some(identity) = self.identity() else { return 0 };
+    /// Whether a peer that passed the exchange still passes against the
+    /// identity of now (run under the stream table's lock at open).
+    fn recheck_local(&self, cert: &str, role: Role) -> std::result::Result<(), Refusal> {
+        let Some(identity) = self.identity() else {
+            return Err((close::REVOKED, EngineError::new(code::NOT_CONFIGURED, "local sessions were cleared")));
+        };
+        identity
+            .verifier()
+            .verify(cert, role, self.clock.unix())
+            .map(|_| ())
+            .map_err(|e| (local::close_code(e), ExchangeError::Cert(e).to_engine()))
+    }
+
+    /// Checks every local session's peer against the identity of now
+    /// (revocation list, account, authorities, expiry) and closes those
+    /// that no longer pass. Returns how many it closed.
+    fn revalidate_local(&self) -> usize {
+        let identity = self.identity();
+        let unix = self.clock.unix();
+        let expected = self.role.other();
         let mut n = 0;
         for s in self.streams.all() {
-            if s.meta.peer.as_ref().is_some_and(|p| identity.revoked.contains(&p.sid)) {
-                s.close(close::REVOKED, "revoked");
+            if s.meta.alpn != Alpn::Local {
+                continue;
+            }
+            let verdict = match (&identity, &s.meta.peer) {
+                (None, _) => Some((close::REVOKED, "cleared")),
+                (Some(i), Some(peer)) => i
+                    .verifier()
+                    .verify(&peer.cert, expected, unix)
+                    .err()
+                    .map(|e| (local::close_code(e), local::close_reason(e))),
+                (Some(_), None) => Some((close::CERTIFICATE, "certificate")),
+            };
+            if let Some((code, reason)) = verdict {
+                s.close(code, reason);
                 n += 1;
             }
         }
@@ -641,17 +894,41 @@ impl Node {
         Ok(json!({}))
     }
 
-    /// Host: advertise `_cavcode._udp` with this hour's name, again every hour.
+    /// Registers the record of `le`: new random instance and host names, a
+    /// fresh nonce, sealed for its epoch.
+    #[cfg(not(target_os = "ios"))]
+    fn register_advert(&self, key: &[u8; 32], base: &crypto::Record, le: &LocalEndpoint) -> Result<Advert> {
+        let no_random = |_| EngineError::new(code::INTERNAL, "no randomness: not advertising");
+        let instance = crypto::random_name().map_err(no_random)?;
+        let host = loop {
+            let h = crypto::random_name().map_err(no_random)?;
+            if h != instance {
+                break h;
+            }
+        };
+        let mut nonce = [0u8; crypto::NONCE_LEN];
+        crypto::fill_random(&mut nonce).map_err(no_random)?;
+        let record = crypto::Record { endpoint_id: le.id().to_string(), ..base.clone() };
+        let n = crypto::seal(key, le.epoch, nonce, &record).map_err(|_| EngineError::invalid("invalid record"))?;
+        let fullname = lock(&self.mdns).daemon.register(&instance, &host, le.port(), crypto::txt(&n))?;
+        Ok(Advert { instance, host, fullname, endpoint: le.id() })
+    }
+
+    /// Host: advertise `_cavcode._udp` for the current local endpoint, again
+    /// under new names for each new one (every epoch) or after a name
+    /// conflict.
     #[cfg(not(target_os = "ios"))]
     pub fn advertise_start(self: &Arc<Self>, name: &str, dev: &str) -> Result<Value> {
         self.require_role(Role::Host)?;
         let key = self.discovery_key()?;
-        let record =
-            crypto::Record { name: name.to_owned(), dev: dev.to_owned(), endpoint_id: self.id().to_string() }.fit();
-        if !record.is_valid() {
+        let le = lock(&self.locals)
+            .current()
+            .ok_or_else(|| EngineError::new(code::NOT_CONFIGURED, "local sessions need local_config first"))?;
+        let base =
+            crypto::Record { name: name.to_owned(), dev: dev.to_owned(), endpoint_id: le.id().to_string() }.fit();
+        if !base.is_valid() {
             return Err(EngineError::invalid("dev is required"));
         }
-        let port = self.port();
         let token = CancellationToken::new();
         {
             let mut m = lock(&self.mdns);
@@ -659,9 +936,17 @@ impl Node {
                 old.cancel();
             }
         }
-        let instance = crypto::instance_name(&key, crypto::epoch(self.clock.unix()));
-        tokio::spawn(self.clone().advertise_loop(key, record, port, token));
-        Ok(json!({ "instance": instance, "port": port }))
+        let advert = match self.register_advert(&key, &base, &le) {
+            Ok(a) => a,
+            Err(e) => {
+                lock(&self.mdns).advertising = None;
+                return Err(e);
+            }
+        };
+        *lock(&self.advertised) = Some(advert.instance.clone());
+        let reply = json!({ "instance": advert.instance, "port": le.port(), "endpoint_id": le.id().to_string() });
+        tokio::spawn(self.clone().advertise_loop(key, base, advert, token));
+        Ok(reply)
     }
 
     #[cfg(not(target_os = "ios"))]
@@ -676,51 +961,73 @@ impl Node {
     async fn advertise_loop(
         self: Arc<Self>,
         key: [u8; 32],
-        record: crypto::Record,
-        port: u16,
+        base: crypto::Record,
+        advert: Advert,
         token: CancellationToken,
     ) {
-        let mut current: Option<(i64, String)> = None;
+        use crate::discovery::mdns::renamed;
+        let mut monitor = lock(&self.mdns).daemon.monitor().ok();
+        let mut current = Some(advert);
         let mut failed = false;
         loop {
-            let epoch = crypto::epoch(self.clock.unix());
-            if current.as_ref().map(|c| c.0) != Some(epoch) {
-                if let Some((_, full)) = current.take() {
-                    lock(&self.mdns).daemon.unregister(&full);
-                }
-                let instance = crypto::instance_name(&key, epoch);
-                let mut nonce = [0u8; crypto::NONCE_LEN];
-                let _ = ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut nonce);
-                let registered = crypto::seal(&key, epoch, nonce, &record)
-                    .map_err(|_| EngineError::invalid("record"))
-                    .and_then(|n| lock(&self.mdns).daemon.register(&instance, port, crypto::txt(&n)));
-                match registered {
-                    Ok(full) => {
-                        tracing::debug!("advertising on the local network");
-                        *lock(&self.advertised) = Some(instance);
-                        current = Some((epoch, full));
-                        failed = false;
-                    }
-                    Err(e) if !failed => {
-                        failed = true;
-                        self.events.error(e.code, &e.message);
-                    }
-                    Err(_) => {}
-                }
-            }
+            let mut redraw = false;
             tokio::select! {
                 _ = token.cancelled() => break,
                 _ = self.cancel.cancelled() => break,
+                ev = async {
+                    match &monitor {
+                        Some(m) => m.recv_async().await.ok(),
+                        None => std::future::pending().await,
+                    }
+                } => match ev {
+                    Some(ev) => {
+                        redraw = current.as_ref().is_some_and(|a| {
+                            renamed(&ev, &[a.fullname.as_str(), format!("{}.local.", a.host).as_str()])
+                        });
+                    }
+                    None => monitor = None,
+                },
                 _ = sleep(TICK) => {}
             }
+            let le = lock(&self.locals).current();
+            let stale = match (&current, &le) {
+                (Some(a), Some(l)) => a.endpoint != l.id(),
+                (None, _) => true,
+                (Some(_), None) => false,
+            };
+            if !(stale || redraw) {
+                continue;
+            }
+            let Some(le) = le else { continue };
+            if let Some(old) = current.take() {
+                lock(&self.mdns).daemon.unregister(&old.fullname);
+            }
+            match self.register_advert(&key, &base, &le) {
+                Ok(a) => {
+                    tracing::debug!("advertising on the local network");
+                    *lock(&self.advertised) = Some(a.instance.clone());
+                    current = Some(a);
+                    failed = false;
+                }
+                Err(e) => {
+                    *lock(&self.advertised) = None;
+                    if !failed {
+                        self.events.error(e.code, &e.message);
+                    }
+                    failed = true;
+                }
+            }
         }
-        if let Some((_, full)) = current {
-            lock(&self.mdns).daemon.unregister(&full);
+        if let Some(a) = current {
+            lock(&self.mdns).daemon.unregister(&a.fullname);
+            let mut adv = lock(&self.advertised);
+            if adv.as_deref() == Some(a.instance.as_str()) {
+                *adv = None;
+            }
         }
-        *lock(&self.advertised) = None;
     }
 
-    /// Client: browse `_cavcode._udp`; matching records become `peer_found`.
+    /// Client: browse `_cavcode._udp`; records that open become `peer_found`.
     #[cfg(not(target_os = "ios"))]
     pub fn browse_start(self: &Arc<Self>) -> Result<Value> {
         self.require_role(Role::Client)?;

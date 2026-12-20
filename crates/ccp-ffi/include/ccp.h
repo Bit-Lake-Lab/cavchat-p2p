@@ -34,7 +34,8 @@
 #define CCP_WRITE_INTERNAL -5
 
 /**
- * Opaque engine for C.
+ * Opaque engine for C: a registry id carried as a pointer, never
+ * dereferenced.
  */
 typedef struct CcpEngine CcpEngine;
 
@@ -49,10 +50,13 @@ extern "C" {
 struct CcpEngine *ccp_engine_new(void);
 
 /**
- * Shuts the engine down and frees it. No other thread may be using it.
+ * Shuts the engine down and frees it. Safe while other threads still call
+ * it: their calls end with an error (or when their wait ends) and the
+ * engine stops with the last of them. A freed or unknown handle is
+ * ignored.
  *
  * # Safety
- * `engine` comes from [`ccp_engine_new`] and is not used afterwards.
+ * `engine` comes from [`ccp_engine_new`] (or is NULL).
  */
 void ccp_engine_free(struct CcpEngine *engine);
 

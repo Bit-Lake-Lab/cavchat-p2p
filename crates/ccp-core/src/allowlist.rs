@@ -69,6 +69,18 @@ impl Allowlist {
         self.entries.iter().filter(|e| e.endpoint == *endpoint && e.expires > now).map(|e| e.offer.clone()).collect()
     }
 
+    /// The channels of the entries `endpoint` is admitted for now.
+    pub fn channels_for(&self, endpoint: &EndpointId, now: Instant) -> Vec<String> {
+        let mut v: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|e| e.endpoint == *endpoint && e.expires > now)
+            .filter_map(|e| e.channel.clone())
+            .collect();
+        v.dedup();
+        v
+    }
+
     pub fn remove_offer(&mut self, offer: &str) -> usize {
         self.remove_where(|e| e.offer == offer)
     }

@@ -99,6 +99,21 @@ impl PathState {
         Self::NONE
     }
 
+    /// Whether every open path of `conn` is direct to a private address
+    /// (and there is at least one): the admission rule of a local session
+    /// (DIRECT.md §5.4 step 2).
+    pub fn all_private(conn: &Connection) -> bool {
+        let paths = conn.paths();
+        let mut any = false;
+        for p in paths.iter() {
+            match p.remote_addr() {
+                TransportAddr::Ip(sa) if classify(sa.ip()) == Network::Private => any = true,
+                _ => return false,
+            }
+        }
+        any
+    }
+
     /// Same path, ignoring the round-trip time.
     pub fn same_route(&self, other: &PathState) -> bool {
         self.kind == other.kind && self.network == other.network

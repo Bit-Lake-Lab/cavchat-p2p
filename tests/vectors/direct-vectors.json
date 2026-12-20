@@ -4,7 +4,7 @@
     "cavcode/path/1",
     "cavcode/local/1"
   ],
-  "note": "Test vectors of docs/DIRECT.md, computed by backend/internal/directcrypto (go test ./internal/directcrypto -run TestVectors -update). Binary values are hex in fields ending in _hex; strings are ASCII or UTF-8 as given. Frame and packet counters start at 0 per direction and connection.",
+  "note": "Test vectors of docs/DIRECT.md, computed by backend/internal/directcrypto (go test ./internal/directcrypto -run TestVectors -update). Binary values are hex in fields ending in _hex; strings are ASCII or UTF-8 as given. Frame counters start at 0 per direction and connection.",
   "path_keys": [
     {
       "kind": "lan",
@@ -356,28 +356,9 @@
   },
   "discovery": {
     "service": "_cavcode._udp",
+    "name_pattern": "^cc-[0-9a-f]{16}$",
+    "max_records": 32,
     "discovery_key_hex": "f774886e56b7c1dba1540f8fd03a25e8d38111a6f328565e6e221718a626d8cf",
-    "now": 1766101234,
-    "names": [
-      {
-        "epoch": 490582,
-        "message": "cavcode-discovery/1|490582",
-        "hmac_hex": "3304c972affbc6ac1dcfc06aaf7bed289e310b91545f2a16a6339d689d58daa9",
-        "instance": "cc-3304c972affbc6ac"
-      },
-      {
-        "epoch": 490583,
-        "message": "cavcode-discovery/1|490583",
-        "hmac_hex": "ad137213a977af5d17821ab0f4be0ea1fdff9c86a57a62e9cb034412d1a8bc6a",
-        "instance": "cc-ad137213a977af5d"
-      },
-      {
-        "epoch": 490584,
-        "message": "cavcode-discovery/1|490584",
-        "hmac_hex": "3cc400aa06d565635c4e67d953c825ecb436fec5fcb043256eb3abcbc9e8cc80",
-        "instance": "cc-3cc400aa06d56563"
-      }
-    ],
     "records": [
       {
         "epoch": 490583,
@@ -385,11 +366,11 @@
         "info": "cavcode-discovery/1 name",
         "key_hex": "588dcccc4922e0d00d605bddc42f8ab2e2b341be7821df2074e961ed854b221c",
         "nonce_hex": "d27f17e3debd370708267da8",
-        "plaintext": "{\"name\":\"MacBook Pro de Ana\",\"dev\":\"dev_89425350b6c983f72c79f800eeeb0c36\",\"endpoint_id\":\"67d757533d2189e97be503d3a24e63ce931ec97d0227e561eebb92bed4007471\"}",
-        "n": "0n8X4969NwcIJn2oAdHfFY-4-OYOFBtZSjNynVk5zYIn45e6xb5KLWEmsiivb-9uyXBt5uv-h6LHt_21r_Zprm2gEYzv60ymetsmQ-bOyxhrYBwCyphhdGiKqQiAjk4-s_OmQsPHpJg3UCOYvTOT-DSc7kFZeDksAtReRihEMDFKV7g6-uewt8MoAt-BDBlRqCv9FZlCXkpj9OgpViHxsgtxE0Oo1uIyIGtxNgKLJ-4oUiXPJ86v",
+        "plaintext": "{\"name\":\"MacBook Pro de Ana\",\"dev\":\"dev_89425350b6c983f72c79f800eeeb0c36\",\"endpoint_id\":\"6e890190de0079678be1fc7bc1c1debbe5fdc8be8050442a723b64a05a98f9a1\"}",
+        "n": "0n8X4969NwcIJn2oAdHfFY-4-OYOFBtZSjNynVk5zYIn45e6xb5KLWEmsiivb-9uyXBt5uv-h6LHt_21r_Zprm2gEYzv60ymetsmQ-bOyxhrYBwCyphhdGiKqQiAjk4-s_OmQsPH9sQ5VSWUvmSS-jWT7hJXdzksBoIOFXlGM2YeBe47_bu24MIoA4qABBtWr3r8EckQCRtj--4qA3CkuwMgHhWo1uL7OXk9So_scmDuTpFQ48Zt",
         "txt": [
           "v=1",
-          "n=0n8X4969NwcIJn2oAdHfFY-4-OYOFBtZSjNynVk5zYIn45e6xb5KLWEmsiivb-9uyXBt5uv-h6LHt_21r_Zprm2gEYzv60ymetsmQ-bOyxhrYBwCyphhdGiKqQiAjk4-s_OmQsPHpJg3UCOYvTOT-DSc7kFZeDksAtReRihEMDFKV7g6-uewt8MoAt-BDBlRqCv9FZlCXkpj9OgpViHxsgtxE0Oo1uIyIGtxNgKLJ-4oUiXPJ86v"
+          "n=0n8X4969NwcIJn2oAdHfFY-4-OYOFBtZSjNynVk5zYIn45e6xb5KLWEmsiivb-9uyXBt5uv-h6LHt_21r_Zprm2gEYzv60ymetsmQ-bOyxhrYBwCyphhdGiKqQiAjk4-s_OmQsPH9sQ5VSWUvmSS-jWT7hJXdzksBoIOFXlGM2YeBe47_bu24MIoA4qABBtWr3r8EckQCRtj--4qA3CkuwMgHhWo1uL7OXk9So_scmDuTpFQ48Zt"
         ]
       },
       {
@@ -398,13 +379,167 @@
         "info": "cavcode-discovery/1 name",
         "key_hex": "588dcccc4922e0d00d605bddc42f8ab2e2b341be7821df2074e961ed854b221c",
         "nonce_hex": "9fa0e64e86a2383a841ce2db",
-        "plaintext": "{\"name\":\"Estación de trabajo «Ñandú» — laboratorio de pruebas número \",\"dev\":\"dev_89425350b6c983f72c79f800eeeb0c36\",\"endpoint_id\":\"67d757533d2189e97be503d3a24e63ce931ec97d0227e561eebb92bed4007471\"}",
-        "n": "n6DmToaiODqEHOLbCQS7c5IQlTgcN31YZJwpoWyhYwLfWiijqFCCFuArnQ0mFY2YehNjMJt3Q_2-73cO5_jgCRXB77UAEkFC2o33X5qZhmx2mPfyDMgndUrqxREkYBApst2fbi_f2GVvyQT9dDrnCzqmfNhnGVsIQ4pKvF0A4scgJXSKOYn5BYHLOkvWr5gK1oBi-aNW96v5vlZQWzWjs5BGQFE_DvAXTmJyIQ7Qmc6xR2mplYQu0iyJ-W2Yb7S2qjxp0qeUPJuLS5pZi6sVrlCaAYFpjK_eMGhKwVn-jIO6gMtG1W6mQ-Y",
+        "plaintext": "{\"name\":\"Estación de trabajo «Ñandú» — laboratorio de pruebas número \",\"dev\":\"dev_89425350b6c983f72c79f800eeeb0c36\",\"endpoint_id\":\"6e890190de0079678be1fc7bc1c1debbe5fdc8be8050442a723b64a05a98f9a1\"}",
+        "n": "n6DmToaiODqEHOLbCQS7c5IQlTgcN31YZJwpoWyhYwLfWiijqFCCFuArnQ0mFY2YehNjMJt3Q_2-73cO5_jgCRXB77UAEkFC2o33X5qZhmx2mPfyDMgndUrqxREkYBApst2fbi_f2GVvyQT9dDrnCzqmfNhnGVsIQ4pKvF0A4scgJXSKOYn5BYHLOkvWr5gK1oBi-aNW96ur4lhVXTmg5JFEQV4_Xf4YTmJ2d16DyMyyED37w4Upjire-G2ZOrW-qDtug6aQbMncGppWjahA_wWTCdBk2q_eMDN9XUZdYD6nvd7N7cSuv0g",
         "txt": [
           "v=1",
-          "n=n6DmToaiODqEHOLbCQS7c5IQlTgcN31YZJwpoWyhYwLfWiijqFCCFuArnQ0mFY2YehNjMJt3Q_2-73cO5_jgCRXB77UAEkFC2o33X5qZhmx2mPfyDMgndUrqxREkYBApst2fbi_f2GVvyQT9dDrnCzqmfNhnGVsIQ4pKvF0A4scgJXSKOYn5BYHLOkvWr5gK1oBi-aNW96v5vlZQWzWjs5BGQFE_DvAXTmJyIQ7Qmc6xR2mplYQu0iyJ-W",
-          "n1=2Yb7S2qjxp0qeUPJuLS5pZi6sVrlCaAYFpjK_eMGhKwVn-jIO6gMtG1W6mQ-Y"
+          "n=n6DmToaiODqEHOLbCQS7c5IQlTgcN31YZJwpoWyhYwLfWiijqFCCFuArnQ0mFY2YehNjMJt3Q_2-73cO5_jgCRXB77UAEkFC2o33X5qZhmx2mPfyDMgndUrqxREkYBApst2fbi_f2GVvyQT9dDrnCzqmfNhnGVsIQ4pKvF0A4scgJXSKOYn5BYHLOkvWr5gK1oBi-aNW96ur4lhVXTmg5JFEQV4_Xf4YTmJ2d16DyMyyED37w4Upjire-G",
+          "n1=2ZOrW-qDtug6aQbMncGppWjahA_wWTCdBk2q_eMDN9XUZdYD6nvd7N7cSuv0g"
         ]
+      }
+    ],
+    "reads": [
+      {
+        "description": "reader two epochs behind: does not open",
+        "record": 0,
+        "discovery_key_hex": "f774886e56b7c1dba1540f8fd03a25e8d38111a6f328565e6e221718a626d8cf",
+        "reader_now": 1766093400,
+        "reader_epoch": 490581,
+        "tried_epochs": [
+          490580,
+          490581,
+          490582
+        ],
+        "tried_keys_hex": [
+          "8d9b37a9febc336b55963962c6706fb3597ca7f196950c7e9ca1539a5373fa38",
+          "0ca94c2f90a65ab227cf16d98b207b0f056bcecdb505629c015ef24dc8402a6f",
+          "a9f32e5aeaa61eee50f8a84d012e2d7f1c19f3b3c70464483e6861ed7e3a61df"
+        ],
+        "opens": false,
+        "opened_epoch": 0
+      },
+      {
+        "description": "reader one epoch behind: opens with its epoch + 1",
+        "record": 0,
+        "discovery_key_hex": "f774886e56b7c1dba1540f8fd03a25e8d38111a6f328565e6e221718a626d8cf",
+        "reader_now": 1766097000,
+        "reader_epoch": 490582,
+        "tried_epochs": [
+          490581,
+          490582,
+          490583
+        ],
+        "tried_keys_hex": [
+          "0ca94c2f90a65ab227cf16d98b207b0f056bcecdb505629c015ef24dc8402a6f",
+          "a9f32e5aeaa61eee50f8a84d012e2d7f1c19f3b3c70464483e6861ed7e3a61df",
+          "588dcccc4922e0d00d605bddc42f8ab2e2b341be7821df2074e961ed854b221c"
+        ],
+        "opens": true,
+        "opened_epoch": 490583
+      },
+      {
+        "description": "reader in the same epoch: opens",
+        "record": 0,
+        "discovery_key_hex": "f774886e56b7c1dba1540f8fd03a25e8d38111a6f328565e6e221718a626d8cf",
+        "reader_now": 1766100600,
+        "reader_epoch": 490583,
+        "tried_epochs": [
+          490582,
+          490583,
+          490584
+        ],
+        "tried_keys_hex": [
+          "a9f32e5aeaa61eee50f8a84d012e2d7f1c19f3b3c70464483e6861ed7e3a61df",
+          "588dcccc4922e0d00d605bddc42f8ab2e2b341be7821df2074e961ed854b221c",
+          "3cd9a8fea77de7b9d9362e244bf0c4d4515dd4ffa5e7a1926a25f33c71e57786"
+        ],
+        "opens": true,
+        "opened_epoch": 490583
+      },
+      {
+        "description": "reader one epoch ahead: opens with its epoch − 1",
+        "record": 0,
+        "discovery_key_hex": "f774886e56b7c1dba1540f8fd03a25e8d38111a6f328565e6e221718a626d8cf",
+        "reader_now": 1766104200,
+        "reader_epoch": 490584,
+        "tried_epochs": [
+          490583,
+          490584,
+          490585
+        ],
+        "tried_keys_hex": [
+          "588dcccc4922e0d00d605bddc42f8ab2e2b341be7821df2074e961ed854b221c",
+          "3cd9a8fea77de7b9d9362e244bf0c4d4515dd4ffa5e7a1926a25f33c71e57786",
+          "5bba01a8c1c67679e3f3ceb980a2aafcd032f605171e33eb4f7bd66a1b93233a"
+        ],
+        "opens": true,
+        "opened_epoch": 490583
+      },
+      {
+        "description": "reader two epochs ahead: does not open",
+        "record": 0,
+        "discovery_key_hex": "f774886e56b7c1dba1540f8fd03a25e8d38111a6f328565e6e221718a626d8cf",
+        "reader_now": 1766107800,
+        "reader_epoch": 490585,
+        "tried_epochs": [
+          490584,
+          490585,
+          490586
+        ],
+        "tried_keys_hex": [
+          "3cd9a8fea77de7b9d9362e244bf0c4d4515dd4ffa5e7a1926a25f33c71e57786",
+          "5bba01a8c1c67679e3f3ceb980a2aafcd032f605171e33eb4f7bd66a1b93233a",
+          "60f0e793fe30c3babf2b8ab908fa3cc2516e434f9f0a2315862e6c329aed9593"
+        ],
+        "opens": false,
+        "opened_epoch": 0
+      },
+      {
+        "description": "reader of another account: does not open",
+        "record": 0,
+        "discovery_key_hex": "248dec11fb474449fc35b172b2d1ecbd35cf6f5ddb065441057b3bab6265b7bb",
+        "reader_now": 1766100600,
+        "reader_epoch": 490583,
+        "tried_epochs": [
+          490582,
+          490583,
+          490584
+        ],
+        "tried_keys_hex": [
+          "5d00fc5eeb3c7f5dc0d50767a6b5d6ffe33376dd61e493092983fe8756a7310d",
+          "9fe1061e8669190d3eccd8561db3a8e37a43b463ac0307624ecdcd8d4f5a8b2b",
+          "984d26e0ece5e70197cf1aa2bc82d0e96e1c23a43105d3d9302329ff85dc841d"
+        ],
+        "opens": false,
+        "opened_epoch": 0
+      },
+      {
+        "description": "split record, reader one epoch ahead: opens",
+        "record": 1,
+        "discovery_key_hex": "f774886e56b7c1dba1540f8fd03a25e8d38111a6f328565e6e221718a626d8cf",
+        "reader_now": 1766104200,
+        "reader_epoch": 490584,
+        "tried_epochs": [
+          490583,
+          490584,
+          490585
+        ],
+        "tried_keys_hex": [
+          "588dcccc4922e0d00d605bddc42f8ab2e2b341be7821df2074e961ed854b221c",
+          "3cd9a8fea77de7b9d9362e244bf0c4d4515dd4ffa5e7a1926a25f33c71e57786",
+          "5bba01a8c1c67679e3f3ceb980a2aafcd032f605171e33eb4f7bd66a1b93233a"
+        ],
+        "opens": true,
+        "opened_epoch": 490583
+      },
+      {
+        "description": "split record, reader two epochs behind: does not open",
+        "record": 1,
+        "discovery_key_hex": "f774886e56b7c1dba1540f8fd03a25e8d38111a6f328565e6e221718a626d8cf",
+        "reader_now": 1766093400,
+        "reader_epoch": 490581,
+        "tried_epochs": [
+          490580,
+          490581,
+          490582
+        ],
+        "tried_keys_hex": [
+          "8d9b37a9febc336b55963962c6706fb3597ca7f196950c7e9ca1539a5373fa38",
+          "0ca94c2f90a65ab227cf16d98b207b0f056bcecdb505629c015ef24dc8402a6f",
+          "a9f32e5aeaa61eee50f8a84d012e2d7f1c19f3b3c70464483e6861ed7e3a61df"
+        ],
+        "opens": false,
+        "opened_epoch": 0
       }
     ],
     "fit": [
@@ -417,5 +552,272 @@
         "fitted": "开发机开发机开发机开发机开发机开发机开发机开发机开发机开发机开发机开发机开发机开发机开发机开发机开发机开发机开发机开发机"
       }
     ]
-  }
+  },
+  "local_bind": {
+    "prefix": "cavcode-local/1 bind ",
+    "exporter_label": "EXPORTER-cavcode-local/1",
+    "exporter_context_hex": "",
+    "exporter_length": 32,
+    "binds": [
+      {
+        "role": "host",
+        "device_seed_hex": "7a3a0c6c18934e858db99dc0d721d277606ba79b82825db504683e7dc8dc3285",
+        "public_key": "Z9dXUz0hiel75QPTok5jzpMeyX0CJ-Vh7ruSvtQAdHE",
+        "public_key_hex": "67d757533d2189e97be503d3a24e63ce931ec97d0227e561eebb92bed4007471",
+        "exporter_hex": "133b8db1fe3b8016e8ba4627ba072a2149792eacca072ec9a5c47ca1139733d2",
+        "message_hex": "636176636f64652d6c6f63616c2f312062696e6420686f737400133b8db1fe3b8016e8ba4627ba072a2149792eacca072ec9a5c47ca1139733d2",
+        "bind": "YxPv_e1DRJ9QfJhr8N4Nx_Q9iIDGDRofeAIGlJerZGc4oncVokjZKxOi6eAAH_PBRPA3Pf_2U7ZqchQLIwpUAA",
+        "bind_hex": "6313effded43449f507c986bf0de0dc7f43d8880c60d1a1f7802069497ab646738a27715a248d92b13a2e9e0001ff3c144f0373dfff653b66a72140b230a5400",
+        "path_cert": "{\"t\":\"path.cert\",\"v\":1,\"cert\":\"eyJ2IjoxLCJraWQiOiJ0ZXN0MSIsImFjY3QiOiI2RUt3Zk5fZjNGN2d1bG5pSkF0LXhRIiwiZGV2IjoiZGV2Xzg5NDI1MzUwYjZjOTgzZjcyYzc5ZjgwMGVlZWIwYzM2Iiwic2lkIjoic2VzX2Q1ZWU3ODkzNWM0OGE5ZDMxZjc3ODViNzAzN2U2YmI4Iiwicm9sZSI6Imhvc3QiLCJrZXkiOiJaOWRYVXowaGllbDc1UVBUb2s1anpwTWV5WDBDSi1WaDdydVN2dFFBZEhFIiwiaWF0IjoxNzY2MTAwMDAwLCJleHAiOjE3NjY3MDQ4MDB9.90T_WDIsJlBZu4AohzpVnUfVkl2dGziOPKV81v7rrxnAzGz-yMjRMrn0hH9oS2mwpDRDsEBYJrg4OLCwnjk1_A\",\"bind\":\"YxPv_e1DRJ9QfJhr8N4Nx_Q9iIDGDRofeAIGlJerZGc4oncVokjZKxOi6eAAH_PBRPA3Pf_2U7ZqchQLIwpUAA\"}"
+      },
+      {
+        "role": "client",
+        "device_seed_hex": "e8a229480a2adec7c437d3ac4d9b9cf6541421db7307d0e2a3fce6e9a0258237",
+        "public_key": "pRFKhjG0gjDrrEsm0s_g7qunQcSXu5q80UtWxAdzpno",
+        "public_key_hex": "a5114a8631b48230ebac4b26d2cfe0eeaba741c497bb9abcd14b56c40773a67a",
+        "exporter_hex": "133b8db1fe3b8016e8ba4627ba072a2149792eacca072ec9a5c47ca1139733d2",
+        "message_hex": "636176636f64652d6c6f63616c2f312062696e6420636c69656e7400133b8db1fe3b8016e8ba4627ba072a2149792eacca072ec9a5c47ca1139733d2",
+        "bind": "3fz8yfvp7rAOdKGkWugZ9WsAhV2QG4w7lCx-4Mx0fsnVPgnV2MuHiIggPHFtaBg0n74xAA4HsNdoB0Jba1RQCA",
+        "bind_hex": "ddfcfcc9fbe9eeb00e74a1a45ae819f56b00855d901b8c3b942c7ee0cc747ec9d53e09d5d8cb878888203c716d6818349fbe31000e07b0d76807425b6b545008",
+        "path_cert": "{\"t\":\"path.cert\",\"v\":1,\"cert\":\"eyJ2IjoxLCJraWQiOiJ0ZXN0MSIsImFjY3QiOiI2RUt3Zk5fZjNGN2d1bG5pSkF0LXhRIiwiZGV2IjoiZGV2XzMyYzZhYTA3ZTZjYTMxOTgxYmMzZmZmZDEzMWYyZWI4Iiwic2lkIjoic2VzX2U4YWI5NjQzM2ZmYTBhYzVmNjQ3NzMyODJjY2QzY2VhIiwicm9sZSI6ImNsaWVudCIsImtleSI6InBSRktoakcwZ2pEcnJFc20wc19nN3F1blFjU1h1NXE4MFV0V3hBZHpwbm8iLCJpYXQiOjE3NjYxMDAwNjAsImV4cCI6MTc2NjcwNDg2MH0.72D5i69F7VZYhfOh5Wl2rGoz-FQGy0QE1tNDMiaP5EjbPB0EuhHRhswpiQsiRIECdu7VoFHZvFCkINm-nO0Ubw\",\"bind\":\"3fz8yfvp7rAOdKGkWugZ9WsAhV2QG4w7lCx-4Mx0fsnVPgnV2MuHiIggPHFtaBg0n74xAA4HsNdoB0Jba1RQCA\"}"
+      }
+    ],
+    "checks": [
+      {
+        "description": "host bind",
+        "public_key": "Z9dXUz0hiel75QPTok5jzpMeyX0CJ-Vh7ruSvtQAdHE",
+        "role": "host",
+        "exporter_hex": "133b8db1fe3b8016e8ba4627ba072a2149792eacca072ec9a5c47ca1139733d2",
+        "bind": "YxPv_e1DRJ9QfJhr8N4Nx_Q9iIDGDRofeAIGlJerZGc4oncVokjZKxOi6eAAH_PBRPA3Pf_2U7ZqchQLIwpUAA",
+        "valid": true
+      },
+      {
+        "description": "client bind",
+        "public_key": "pRFKhjG0gjDrrEsm0s_g7qunQcSXu5q80UtWxAdzpno",
+        "role": "client",
+        "exporter_hex": "133b8db1fe3b8016e8ba4627ba072a2149792eacca072ec9a5c47ca1139733d2",
+        "bind": "3fz8yfvp7rAOdKGkWugZ9WsAhV2QG4w7lCx-4Mx0fsnVPgnV2MuHiIggPHFtaBg0n74xAA4HsNdoB0Jba1RQCA",
+        "valid": true
+      },
+      {
+        "description": "host bind checked as a client's (wrong role)",
+        "public_key": "Z9dXUz0hiel75QPTok5jzpMeyX0CJ-Vh7ruSvtQAdHE",
+        "role": "client",
+        "exporter_hex": "133b8db1fe3b8016e8ba4627ba072a2149792eacca072ec9a5c47ca1139733d2",
+        "bind": "YxPv_e1DRJ9QfJhr8N4Nx_Q9iIDGDRofeAIGlJerZGc4oncVokjZKxOi6eAAH_PBRPA3Pf_2U7ZqchQLIwpUAA",
+        "valid": false
+      },
+      {
+        "description": "host bind on another connection (wrong X)",
+        "public_key": "Z9dXUz0hiel75QPTok5jzpMeyX0CJ-Vh7ruSvtQAdHE",
+        "role": "host",
+        "exporter_hex": "46f02d1822041377e2d24f6ebe29796c3e6c2d63ca03c1ba227b4cd1521f25e1",
+        "bind": "YxPv_e1DRJ9QfJhr8N4Nx_Q9iIDGDRofeAIGlJerZGc4oncVokjZKxOi6eAAH_PBRPA3Pf_2U7ZqchQLIwpUAA",
+        "valid": false
+      },
+      {
+        "description": "host bind checked with the client's key (other key)",
+        "public_key": "pRFKhjG0gjDrrEsm0s_g7qunQcSXu5q80UtWxAdzpno",
+        "role": "host",
+        "exporter_hex": "133b8db1fe3b8016e8ba4627ba072a2149792eacca072ec9a5c47ca1139733d2",
+        "bind": "YxPv_e1DRJ9QfJhr8N4Nx_Q9iIDGDRofeAIGlJerZGc4oncVokjZKxOi6eAAH_PBRPA3Pf_2U7ZqchQLIwpUAA",
+        "valid": false
+      }
+    ],
+    "path_cert_checks": [
+      {
+        "description": "client path.cert checked by the host",
+        "path_cert": "{\"t\":\"path.cert\",\"v\":1,\"cert\":\"eyJ2IjoxLCJraWQiOiJ0ZXN0MSIsImFjY3QiOiI2RUt3Zk5fZjNGN2d1bG5pSkF0LXhRIiwiZGV2IjoiZGV2XzMyYzZhYTA3ZTZjYTMxOTgxYmMzZmZmZDEzMWYyZWI4Iiwic2lkIjoic2VzX2U4YWI5NjQzM2ZmYTBhYzVmNjQ3NzMyODJjY2QzY2VhIiwicm9sZSI6ImNsaWVudCIsImtleSI6InBSRktoakcwZ2pEcnJFc20wc19nN3F1blFjU1h1NXE4MFV0V3hBZHpwbm8iLCJpYXQiOjE3NjYxMDAwNjAsImV4cCI6MTc2NjcwNDg2MH0.72D5i69F7VZYhfOh5Wl2rGoz-FQGy0QE1tNDMiaP5EjbPB0EuhHRhswpiQsiRIECdu7VoFHZvFCkINm-nO0Ubw\",\"bind\":\"3fz8yfvp7rAOdKGkWugZ9WsAhV2QG4w7lCx-4Mx0fsnVPgnV2MuHiIggPHFtaBg0n74xAA4HsNdoB0Jba1RQCA\"}",
+        "role": "client",
+        "exporter_hex": "133b8db1fe3b8016e8ba4627ba072a2149792eacca072ec9a5c47ca1139733d2",
+        "acct": "6EKwfN_f3F7gulniJAt-xQ",
+        "now": 1766103600,
+        "valid": true
+      },
+      {
+        "description": "host path.cert checked by the client",
+        "path_cert": "{\"t\":\"path.cert\",\"v\":1,\"cert\":\"eyJ2IjoxLCJraWQiOiJ0ZXN0MSIsImFjY3QiOiI2RUt3Zk5fZjNGN2d1bG5pSkF0LXhRIiwiZGV2IjoiZGV2Xzg5NDI1MzUwYjZjOTgzZjcyYzc5ZjgwMGVlZWIwYzM2Iiwic2lkIjoic2VzX2Q1ZWU3ODkzNWM0OGE5ZDMxZjc3ODViNzAzN2U2YmI4Iiwicm9sZSI6Imhvc3QiLCJrZXkiOiJaOWRYVXowaGllbDc1UVBUb2s1anpwTWV5WDBDSi1WaDdydVN2dFFBZEhFIiwiaWF0IjoxNzY2MTAwMDAwLCJleHAiOjE3NjY3MDQ4MDB9.90T_WDIsJlBZu4AohzpVnUfVkl2dGziOPKV81v7rrxnAzGz-yMjRMrn0hH9oS2mwpDRDsEBYJrg4OLCwnjk1_A\",\"bind\":\"YxPv_e1DRJ9QfJhr8N4Nx_Q9iIDGDRofeAIGlJerZGc4oncVokjZKxOi6eAAH_PBRPA3Pf_2U7ZqchQLIwpUAA\"}",
+        "role": "host",
+        "exporter_hex": "133b8db1fe3b8016e8ba4627ba072a2149792eacca072ec9a5c47ca1139733d2",
+        "acct": "6EKwfN_f3F7gulniJAt-xQ",
+        "now": 1766103600,
+        "valid": true
+      },
+      {
+        "description": "client path.cert replayed on another connection",
+        "path_cert": "{\"t\":\"path.cert\",\"v\":1,\"cert\":\"eyJ2IjoxLCJraWQiOiJ0ZXN0MSIsImFjY3QiOiI2RUt3Zk5fZjNGN2d1bG5pSkF0LXhRIiwiZGV2IjoiZGV2XzMyYzZhYTA3ZTZjYTMxOTgxYmMzZmZmZDEzMWYyZWI4Iiwic2lkIjoic2VzX2U4YWI5NjQzM2ZmYTBhYzVmNjQ3NzMyODJjY2QzY2VhIiwicm9sZSI6ImNsaWVudCIsImtleSI6InBSRktoakcwZ2pEcnJFc20wc19nN3F1blFjU1h1NXE4MFV0V3hBZHpwbm8iLCJpYXQiOjE3NjYxMDAwNjAsImV4cCI6MTc2NjcwNDg2MH0.72D5i69F7VZYhfOh5Wl2rGoz-FQGy0QE1tNDMiaP5EjbPB0EuhHRhswpiQsiRIECdu7VoFHZvFCkINm-nO0Ubw\",\"bind\":\"3fz8yfvp7rAOdKGkWugZ9WsAhV2QG4w7lCx-4Mx0fsnVPgnV2MuHiIggPHFtaBg0n74xAA4HsNdoB0Jba1RQCA\"}",
+        "role": "client",
+        "exporter_hex": "46f02d1822041377e2d24f6ebe29796c3e6c2d63ca03c1ba227b4cd1521f25e1",
+        "acct": "6EKwfN_f3F7gulniJAt-xQ",
+        "now": 1766103600,
+        "valid": false
+      },
+      {
+        "description": "client certificate with the host's bind",
+        "path_cert": "{\"t\":\"path.cert\",\"v\":1,\"cert\":\"eyJ2IjoxLCJraWQiOiJ0ZXN0MSIsImFjY3QiOiI2RUt3Zk5fZjNGN2d1bG5pSkF0LXhRIiwiZGV2IjoiZGV2XzMyYzZhYTA3ZTZjYTMxOTgxYmMzZmZmZDEzMWYyZWI4Iiwic2lkIjoic2VzX2U4YWI5NjQzM2ZmYTBhYzVmNjQ3NzMyODJjY2QzY2VhIiwicm9sZSI6ImNsaWVudCIsImtleSI6InBSRktoakcwZ2pEcnJFc20wc19nN3F1blFjU1h1NXE4MFV0V3hBZHpwbm8iLCJpYXQiOjE3NjYxMDAwNjAsImV4cCI6MTc2NjcwNDg2MH0.72D5i69F7VZYhfOh5Wl2rGoz-FQGy0QE1tNDMiaP5EjbPB0EuhHRhswpiQsiRIECdu7VoFHZvFCkINm-nO0Ubw\",\"bind\":\"YxPv_e1DRJ9QfJhr8N4Nx_Q9iIDGDRofeAIGlJerZGc4oncVokjZKxOi6eAAH_PBRPA3Pf_2U7ZqchQLIwpUAA\"}",
+        "role": "client",
+        "exporter_hex": "133b8db1fe3b8016e8ba4627ba072a2149792eacca072ec9a5c47ca1139733d2",
+        "acct": "6EKwfN_f3F7gulniJAt-xQ",
+        "now": 1766103600,
+        "valid": false
+      },
+      {
+        "description": "host path.cert where a client is expected",
+        "path_cert": "{\"t\":\"path.cert\",\"v\":1,\"cert\":\"eyJ2IjoxLCJraWQiOiJ0ZXN0MSIsImFjY3QiOiI2RUt3Zk5fZjNGN2d1bG5pSkF0LXhRIiwiZGV2IjoiZGV2Xzg5NDI1MzUwYjZjOTgzZjcyYzc5ZjgwMGVlZWIwYzM2Iiwic2lkIjoic2VzX2Q1ZWU3ODkzNWM0OGE5ZDMxZjc3ODViNzAzN2U2YmI4Iiwicm9sZSI6Imhvc3QiLCJrZXkiOiJaOWRYVXowaGllbDc1UVBUb2s1anpwTWV5WDBDSi1WaDdydVN2dFFBZEhFIiwiaWF0IjoxNzY2MTAwMDAwLCJleHAiOjE3NjY3MDQ4MDB9.90T_WDIsJlBZu4AohzpVnUfVkl2dGziOPKV81v7rrxnAzGz-yMjRMrn0hH9oS2mwpDRDsEBYJrg4OLCwnjk1_A\",\"bind\":\"YxPv_e1DRJ9QfJhr8N4Nx_Q9iIDGDRofeAIGlJerZGc4oncVokjZKxOi6eAAH_PBRPA3Pf_2U7ZqchQLIwpUAA\"}",
+        "role": "client",
+        "exporter_hex": "133b8db1fe3b8016e8ba4627ba072a2149792eacca072ec9a5c47ca1139733d2",
+        "acct": "6EKwfN_f3F7gulniJAt-xQ",
+        "now": 1766103600,
+        "valid": false
+      },
+      {
+        "description": "client path.cert checked by another account",
+        "path_cert": "{\"t\":\"path.cert\",\"v\":1,\"cert\":\"eyJ2IjoxLCJraWQiOiJ0ZXN0MSIsImFjY3QiOiI2RUt3Zk5fZjNGN2d1bG5pSkF0LXhRIiwiZGV2IjoiZGV2XzMyYzZhYTA3ZTZjYTMxOTgxYmMzZmZmZDEzMWYyZWI4Iiwic2lkIjoic2VzX2U4YWI5NjQzM2ZmYTBhYzVmNjQ3NzMyODJjY2QzY2VhIiwicm9sZSI6ImNsaWVudCIsImtleSI6InBSRktoakcwZ2pEcnJFc20wc19nN3F1blFjU1h1NXE4MFV0V3hBZHpwbm8iLCJpYXQiOjE3NjYxMDAwNjAsImV4cCI6MTc2NjcwNDg2MH0.72D5i69F7VZYhfOh5Wl2rGoz-FQGy0QE1tNDMiaP5EjbPB0EuhHRhswpiQsiRIECdu7VoFHZvFCkINm-nO0Ubw\",\"bind\":\"3fz8yfvp7rAOdKGkWugZ9WsAhV2QG4w7lCx-4Mx0fsnVPgnV2MuHiIggPHFtaBg0n74xAA4HsNdoB0Jba1RQCA\"}",
+        "role": "client",
+        "exporter_hex": "133b8db1fe3b8016e8ba4627ba072a2149792eacca072ec9a5c47ca1139733d2",
+        "acct": "WaPo0FWv4jy_QZkXrzUu4g",
+        "now": 1766103600,
+        "valid": false
+      },
+      {
+        "description": "host path.cert after its certificate expired",
+        "path_cert": "{\"t\":\"path.cert\",\"v\":1,\"cert\":\"eyJ2IjoxLCJraWQiOiJ0ZXN0MSIsImFjY3QiOiI2RUt3Zk5fZjNGN2d1bG5pSkF0LXhRIiwiZGV2IjoiZGV2Xzg5NDI1MzUwYjZjOTgzZjcyYzc5ZjgwMGVlZWIwYzM2Iiwic2lkIjoic2VzX2Q1ZWU3ODkzNWM0OGE5ZDMxZjc3ODViNzAzN2U2YmI4Iiwicm9sZSI6Imhvc3QiLCJrZXkiOiJaOWRYVXowaGllbDc1UVBUb2s1anpwTWV5WDBDSi1WaDdydVN2dFFBZEhFIiwiaWF0IjoxNzY2MTAwMDAwLCJleHAiOjE3NjY3MDQ4MDB9.90T_WDIsJlBZu4AohzpVnUfVkl2dGziOPKV81v7rrxnAzGz-yMjRMrn0hH9oS2mwpDRDsEBYJrg4OLCwnjk1_A\",\"bind\":\"YxPv_e1DRJ9QfJhr8N4Nx_Q9iIDGDRofeAIGlJerZGc4oncVokjZKxOi6eAAH_PBRPA3Pf_2U7ZqchQLIwpUAA\"}",
+        "role": "host",
+        "exporter_hex": "133b8db1fe3b8016e8ba4627ba072a2149792eacca072ec9a5c47ca1139733d2",
+        "acct": "6EKwfN_f3F7gulniJAt-xQ",
+        "now": 1766704801,
+        "valid": false
+      }
+    ]
+  },
+  "private_addresses": [
+    {
+      "addr": "127.0.0.1",
+      "private": true
+    },
+    {
+      "addr": "::1",
+      "private": true
+    },
+    {
+      "addr": "10.1.2.3",
+      "private": true
+    },
+    {
+      "addr": "172.16.0.1",
+      "private": true
+    },
+    {
+      "addr": "172.31.255.255",
+      "private": true
+    },
+    {
+      "addr": "192.168.0.62",
+      "private": true
+    },
+    {
+      "addr": "169.254.10.20",
+      "private": true
+    },
+    {
+      "addr": "100.64.0.1",
+      "private": true
+    },
+    {
+      "addr": "100.127.255.254",
+      "private": true
+    },
+    {
+      "addr": "fc00::1",
+      "private": true
+    },
+    {
+      "addr": "fd7a:115c:a1e0::1",
+      "private": true
+    },
+    {
+      "addr": "fe80::1",
+      "private": true
+    },
+    {
+      "addr": "febf::1",
+      "private": true
+    },
+    {
+      "addr": "fec0::15",
+      "private": true
+    },
+    {
+      "addr": "feff::1",
+      "private": true
+    },
+    {
+      "addr": "::ffff:192.168.1.10",
+      "private": true
+    },
+    {
+      "addr": "8.8.8.8",
+      "private": false
+    },
+    {
+      "addr": "172.15.255.255",
+      "private": false
+    },
+    {
+      "addr": "172.32.0.1",
+      "private": false
+    },
+    {
+      "addr": "192.169.0.1",
+      "private": false
+    },
+    {
+      "addr": "100.63.255.255",
+      "private": false
+    },
+    {
+      "addr": "100.128.0.1",
+      "private": false
+    },
+    {
+      "addr": "0.0.0.0",
+      "private": false
+    },
+    {
+      "addr": "255.255.255.255",
+      "private": false
+    },
+    {
+      "addr": "224.0.0.251",
+      "private": false
+    },
+    {
+      "addr": "::",
+      "private": false
+    },
+    {
+      "addr": "2001:db8::1",
+      "private": false
+    },
+    {
+      "addr": "2606:4700::1111",
+      "private": false
+    },
+    {
+      "addr": "fbff::1",
+      "private": false
+    },
+    {
+      "addr": "fe00::1",
+      "private": false
+    },
+    {
+      "addr": "ff02::fb",
+      "private": false
+    },
+    {
+      "addr": "::ffff:8.8.8.8",
+      "private": false
+    }
+  ]
 }

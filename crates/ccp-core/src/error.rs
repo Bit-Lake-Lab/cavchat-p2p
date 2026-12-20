@@ -22,6 +22,9 @@ pub mod code {
     pub const TOO_LARGE: &str = "TOO_LARGE";
     pub const DISCOVERY_UNAVAILABLE: &str = "DISCOVERY_UNAVAILABLE";
     pub const SHUTDOWN: &str = "SHUTDOWN";
+    /// Sidecar: too many bytes waiting for that stream; retry once an
+    /// earlier write on it has replied.
+    pub const BUSY: &str = "BUSY";
     pub const INTERNAL: &str = "INTERNAL";
 }
 

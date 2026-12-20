@@ -1,6 +1,7 @@
-//! What the client has found on this network, keyed by endpoint id so that an
-//! hourly change of instance name is not reported as lost + found. Pure and
-//! bounded.
+//! What the client has found on this network, keyed by the endpoint id the
+//! records decrypt to (instance names are random and mean nothing). A record
+//! that goes away or now points elsewhere reports its endpoint lost once no
+//! other record names it. Pure and bounded.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -9,6 +10,8 @@ use serde_json::{Value, json};
 
 /// Computers tracked at most.
 pub const MAX_PEERS: usize = 32;
+/// Records (instances) kept at most.
+pub const MAX_RECORDS: usize = super::crypto::MAX_RECORDS;
 /// Addresses kept per computer.
 pub const MAX_ADDRS: usize = 8;
 
@@ -55,30 +58,31 @@ impl Registry {
         Self::default()
     }
 
-    /// A record seen under `instance`. `Some(Found)` when the computer is new
-    /// or its details changed; `None` when nothing changed or the table is full.
-    pub fn upsert(&mut self, instance: &str, found: Found) -> Option<Change> {
+    /// A record seen under `instance`: the changes it makes, in order (the
+    /// endpoint the instance named before, if now unnamed, is lost first).
+    /// Nothing when nothing changed or the table is full.
+    pub fn upsert(&mut self, instance: &str, found: Found) -> Vec<Change> {
         let id = found.endpoint_id.clone();
-        if !self.peers.contains_key(&id) && self.peers.len() >= MAX_PEERS {
-            return None;
+        let known_instance = self.instances.contains_key(instance);
+        if (!self.peers.contains_key(&id) && self.peers.len() >= MAX_PEERS)
+            || (!known_instance && self.instances.len() >= MAX_RECORDS)
+        {
+            return Vec::new();
         }
-        let mut lost = None;
+        let mut out = Vec::new();
         if let Some(previous) = self.instances.insert(instance.to_owned(), id.clone())
             && previous != id
             && !self.instances.values().any(|v| *v == previous)
         {
             self.peers.remove(&previous);
-            lost = Some(previous);
+            out.push(Change::Lost(previous));
         }
         let changed = self.peers.get(&id).is_none_or(|old| !old.same_as(&found));
         self.peers.insert(id, found.clone());
-        match (changed, lost) {
-            (true, _) => Some(Change::Found(found)),
-            // An instance moved to another endpoint without new details: report
-            // the one that is gone.
-            (false, Some(l)) => Some(Change::Lost(l)),
-            (false, None) => None,
+        if changed {
+            out.push(Change::Found(found));
         }
+        out
     }
 
     /// An instance went away. `Some(Lost)` when its computer has no instance left.
@@ -135,12 +139,12 @@ mod tests {
     }
 
     #[test]
-    fn rotation_of_instance_name_is_not_a_loss() {
+    fn two_records_of_one_endpoint_are_one_computer() {
         let mut r = Registry::new();
-        assert!(matches!(r.upsert("cc-a", found("e1", "Mac", 10)), Some(Change::Found(_))));
-        assert_eq!(r.upsert("cc-a", found("e1", "Mac", 10)), None);
-        // Next epoch: the host advertises under a new name, then the old one goes.
-        assert_eq!(r.upsert("cc-b", found("e1", "Mac", 11)), None);
+        assert!(matches!(r.upsert("cc-a", found("e1", "Mac", 10)).as_slice(), [Change::Found(_)]));
+        assert_eq!(r.upsert("cc-a", found("e1", "Mac", 10)), vec![]);
+        // Another record of the same endpoint (another interface, a re-announce).
+        assert_eq!(r.upsert("cc-b", found("e1", "Mac", 10)), vec![]);
         assert_eq!(r.remove_instance("cc-a"), None);
         assert_eq!(r.remove_instance("cc-b"), Some(Change::Lost("e1".into())));
         assert!(r.is_empty());
@@ -150,7 +154,15 @@ mod tests {
     fn changes_are_reported_and_stale_epochs_expire() {
         let mut r = Registry::new();
         r.upsert("cc-a", found("e1", "Mac", 10));
-        assert!(matches!(r.upsert("cc-a", found("e1", "Mac Pro", 10)), Some(Change::Found(f)) if f.name == "Mac Pro"));
+        assert!(
+            matches!(r.upsert("cc-a", found("e1", "Mac Pro", 10)).as_slice(), [Change::Found(f)] if f.name == "Mac Pro")
+        );
+        // The instance now names another endpoint: the first is lost.
+        let changes = r.upsert("cc-a", found("e3", "Other", 10));
+        assert!(
+            matches!(changes.as_slice(), [Change::Lost(l), Change::Found(f)] if l == "e1" && f.endpoint_id == "e3")
+        );
+        r.upsert("cc-a", found("e1", "Mac Pro", 10));
         r.upsert("cc-c", found("e2", "PC", 12));
         assert_eq!(r.expire(12), vec![Change::Lost("e1".into())]);
         assert_eq!(r.len(), 1);
@@ -161,9 +173,11 @@ mod tests {
     fn size_is_bounded() {
         let mut r = Registry::new();
         for i in 0..MAX_PEERS {
-            assert!(r.upsert(&format!("cc-{i}"), found(&format!("e{i}"), "x", 1)).is_some());
+            assert!(!r.upsert(&format!("cc-{i}"), found(&format!("e{i}"), "x", 1)).is_empty());
         }
-        assert_eq!(r.upsert("cc-new", found("e-new", "x", 1)), None);
+        assert_eq!(r.upsert("cc-new", found("e-new", "x", 1)), vec![]);
+        // Nor more records of known endpoints.
+        assert_eq!(r.upsert("cc-extra", found("e0", "x", 1)), vec![]);
         assert_eq!(r.len(), MAX_PEERS);
     }
 }

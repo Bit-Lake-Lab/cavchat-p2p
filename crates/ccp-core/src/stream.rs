@@ -21,10 +21,10 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use crate::cert::CertPayload;
 use crate::error::{EngineError, Result, code};
 use crate::events::EventSink;
 use crate::gate::Alpn;
+use crate::local::Verified;
 use crate::lock;
 use crate::path::PathState;
 use crate::util::short;
@@ -44,15 +44,44 @@ pub const READ_CHUNK: usize = 64 * 1024;
 #[derive(Debug, Clone)]
 pub struct StreamMeta {
     pub alpn: Alpn,
+    /// The remote endpoint of the connection (on a local session, the
+    /// peer's ephemeral local endpoint).
     pub endpoint: EndpointId,
     pub dialed: bool,
     /// Caller's correlation tag of a dial, echoed in `stream_opened`.
     pub tag: Option<String>,
     /// Path, accepted: the allowlist offers of this endpoint at accept time.
     pub offers: Vec<String>,
+    /// Path, accepted: the channels of those offers.
+    pub channels: Vec<String>,
     /// Local: the peer's verified certificate.
-    pub peer: Option<CertPayload>,
+    pub peer: Option<Verified>,
+    /// Local: our local endpoint the connection runs on.
+    pub local: Option<EndpointId>,
 }
+
+impl StreamMeta {
+    pub fn path(endpoint: EndpointId, dialed: bool, tag: Option<String>) -> Self {
+        Self { alpn: Alpn::Path, endpoint, dialed, tag, offers: vec![], channels: vec![], peer: None, local: None }
+    }
+
+    pub fn local(endpoint: EndpointId, dialed: bool, tag: Option<String>, peer: Verified, local: EndpointId) -> Self {
+        Self {
+            alpn: Alpn::Local,
+            endpoint,
+            dialed,
+            tag,
+            offers: vec![],
+            channels: vec![],
+            peer: Some(peer),
+            local: Some(local),
+        }
+    }
+}
+
+/// Why a stream may not open after all: the QUIC close code and the error
+/// the command returns.
+pub type Refusal = (u32, EngineError);
 
 enum WriteOp {
     Data(Bytes, oneshot::Sender<Result<usize>>),
@@ -132,7 +161,7 @@ impl Stream {
         if self.meta.alpn == Alpn::Path && !self.meta.dialed {
             v["offers"] = json!(self.meta.offers);
         }
-        if let Some(p) = &self.meta.peer {
+        if let Some(Verified { payload: p, .. }) = &self.meta.peer {
             v["peer"] = json!({ "acct": p.acct, "dev": p.dev, "sid": p.sid, "role": p.role, "exp": p.exp });
         }
         v
@@ -180,8 +209,11 @@ impl StreamTable {
 }
 
 /// Registers a stream, announces it with `stream_opened` and starts its
-/// tasks. Fails with `LIMIT` when the table is full (the caller closes the
-/// connection).
+/// tasks. `admit` runs under the table's lock, so a check in it and a sweep
+/// of the table that follows a change (revocation, sign-out, disallow) never
+/// miss each other. On failure the connection is closed: `LIMIT` when the
+/// table is full, `admit`'s code when it refuses.
+#[allow(clippy::too_many_arguments)]
 pub async fn open(
     table: &Arc<StreamTable>,
     events: &EventSink,
@@ -190,13 +222,21 @@ pub async fn open(
     send: SendStream,
     recv: RecvStream,
     meta: StreamMeta,
+    admit: impl FnOnce() -> std::result::Result<(), Refusal>,
 ) -> Result<Arc<Stream>> {
     let (tx, rx) = mpsc::channel(WRITE_QUEUE);
+    let refuse = |code: u32, e: EngineError| {
+        conn.close(VarInt::from_u32(code), e.reason.unwrap_or(e.code).as_bytes());
+        Err(e)
+    };
     let stream = {
         let mut map = lock(&table.map);
         let same = map.values().filter(|s| s.meta.endpoint == meta.endpoint && s.meta.alpn == meta.alpn).count();
         if map.len() >= MAX_STREAMS || same >= MAX_PER_ENDPOINT {
-            return Err(EngineError::new(code::LIMIT, "too many streams"));
+            return refuse(crate::gate::close::LIMIT, EngineError::new(code::LIMIT, "too many streams"));
+        }
+        if let Err((code, e)) = admit() {
+            return refuse(code, e);
         }
         let id = table.next.fetch_add(1, Ordering::Relaxed) + 1;
         let path = PathState::of(&conn);
@@ -209,6 +249,7 @@ pub async fn open(
     opened["type"] = json!("stream_opened");
     if !events.stream(opened).await {
         table.remove(stream.id);
+        stream.conn.close(VarInt::from_u32(crate::gate::close::SHUTDOWN), b"shutdown");
         return Err(EngineError::new(code::SHUTDOWN, "the engine is stopping"));
     }
     tracing::debug!(stream = stream.id, peer = %short(&stream.meta.endpoint), alpn = stream.meta.alpn.as_str(), "stream open");

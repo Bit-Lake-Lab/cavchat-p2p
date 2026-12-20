@@ -2,18 +2,25 @@
 //! account, for CavCode remote sessions (contract: `docs/DIRECT.md` in
 //! `orelvis15/cavchat-cloud`, §4 and §5).
 //!
-//! One iroh endpoint per process with the device's Ed25519 key. The engine
-//! gives its caller authenticated, allowlisted byte streams and leaves the
-//! session protocol (preambles, frames, switching) to the caller:
+//! A path endpoint with the device's Ed25519 key, and local endpoints with
+//! keys made for one hour each. The engine gives its caller authenticated,
+//! allowlisted byte streams and leaves the session protocol (preambles,
+//! frames, switching) to the caller:
 //!
-//! - `cavcode/path/1`: the host admits only endpoint ids it was told to
+//! - `cavcode/path/1`, on the path endpoint: the host offers the protocol
+//!   only while an offer is open and admits only endpoint ids it was told to
 //!   expect (allowlist checked in iroh's handshake hooks); the client dials
 //!   only the endpoint of an offer. Path reporting says whether a connection
 //!   is direct and on this network.
-//! - `cavcode/local/1`: the engine runs the certificate exchange of §5.4 and
-//!   hands over the stream only after the peer's account certificate passed
-//!   every check of §5.2.
-//! - Discovery: hourly-rotating, encrypted DNS-SD records (§5.3).
+//! - `cavcode/local/1`, on the local endpoints (no relays, this network
+//!   only): the engine runs the certificate exchange of §5.4, with each side
+//!   binding its certificate to the connection, and hands over the stream
+//!   only after the peer passed every check of §5.2.
+//! - Discovery: DNS-SD records with random names, encrypted for the account
+//!   (§5.3).
+//!
+//! Every endpoint drains its incoming attempts and screens them before the
+//! handshake (per-source caps, address validation under load).
 //!
 //! The surface is the same for the C ABI, JNI and the sidecar: JSON commands
 //! through [`Engine::request`], events through [`Engine::next_event`], stream
@@ -22,6 +29,7 @@
 //!
 //! Design after the Neo Mambí engine (`neo_mambi_p2p`, see `NOTICE`).
 
+pub mod admission;
 pub mod allowlist;
 pub mod cert;
 pub mod clock;
@@ -31,6 +39,7 @@ pub mod error;
 pub mod events;
 pub mod gate;
 pub mod local;
+mod local_endpoint;
 mod node;
 pub mod path;
 pub mod stream;
@@ -143,6 +152,20 @@ impl Engine {
         self.dispatch(method, params, blob, StartOptions::default()).await
     }
 
+    /// Runs a command and then wipes the secrets its parameters carried
+    /// (`secret_key`, `discovery_key`).
+    pub(crate) async fn dispatch(
+        &self,
+        method: &str,
+        mut params: Value,
+        blob: Option<Bytes>,
+        opts: StartOptions,
+    ) -> Result<Value> {
+        let r = self.run(method, &params, blob, opts).await;
+        config::wipe_secrets(&mut params);
+        r
+    }
+
     /// The next event, or `None` if none arrives within `wait`.
     pub async fn next_event(&self, wait: Duration) -> Option<Event> {
         self.inner.queue.lock().await.next(wait).await
@@ -167,14 +190,7 @@ impl Engine {
         lock(&self.inner.node).clone().ok_or_else(|| EngineError::new(code::NOT_STARTED, "send start first"))
     }
 
-    pub(crate) async fn dispatch(
-        &self,
-        method: &str,
-        params: Value,
-        blob: Option<Bytes>,
-        opts: StartOptions,
-    ) -> Result<Value> {
-        let p = &params;
+    async fn run(&self, method: &str, p: &Value, blob: Option<Bytes>, opts: StartOptions) -> Result<Value> {
         match method {
             "start" => return self.start(p, opts).await,
             "shutdown" => {
@@ -258,7 +274,7 @@ impl Engine {
                 let authorities = cert::Authorities::from_json(
                     p.get("authorities").ok_or_else(|| EngineError::invalid("authorities is required"))?,
                 )?;
-                node.local_config(cert, authorities, config::revoked(p)?, config::discovery_key(p)?)
+                node.local_config(cert, authorities, config::revoked(p)?, config::discovery_key(p)?).await
             }
             "local_clear" => Ok(node.local_clear()),
             "set_revoked" => node.set_revoked(config::revoked(p)?),

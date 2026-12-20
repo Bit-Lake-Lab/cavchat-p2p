@@ -4,6 +4,7 @@
 // iOS has no multicast DNS in the engine (NWBrowser feeds records in).
 #[cfg(not(target_os = "ios"))]
 mod discovery;
+mod hardening;
 mod local;
 mod path;
 mod vectors;
@@ -12,7 +13,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use iroh::endpoint::{ConnectError, ConnectingError, ConnectionError, presets};
 use iroh::tls::CaTlsConfig;
+use iroh::{Endpoint, RelayMode, SecretKey};
 use serde_json::{Value, json};
 
 use crate::clock::{Clock, SystemClock};
@@ -72,6 +75,19 @@ impl Dev {
 
     pub fn loopback(&self) -> String {
         format!("127.0.0.1:{}", self.port)
+    }
+
+    /// The path endpoint on IPv6 loopback (another source than 127.0.0.1).
+    pub fn loopback6(&self) -> String {
+        format!("[::1]:{}", self.port)
+    }
+
+    /// A host's current local endpoint: its id and port.
+    pub async fn local_endpoint(&self) -> (String, u16) {
+        let st = self.ok("status", json!({})).await;
+        let eps = st["local"]["endpoints"].as_array().cloned().unwrap_or_default();
+        let e = eps.iter().find(|e| e["accepting"] == true).unwrap_or_else(|| panic!("no local endpoint: {st}"));
+        (e["endpoint_id"].as_str().unwrap().to_owned(), e["port"].as_u64().unwrap() as u16)
     }
 
     pub async fn req(&self, method: &str, params: Value) -> Value {
@@ -138,3 +154,29 @@ pub fn stream_event(k: &'static str, id: u64) -> impl Fn(&Event) -> bool {
 pub fn sid(v: &Value) -> u64 {
     v["stream_id"].as_u64().expect("stream_id")
 }
+
+/// A bare iroh endpoint with a fresh key and no relays.
+pub async fn raw_endpoint() -> Endpoint {
+    raw_endpoint_with(SecretKey::generate()).await
+}
+
+pub async fn raw_endpoint_with(key: SecretKey) -> Endpoint {
+    Endpoint::builder(presets::Minimal).secret_key(key).relay_mode(RelayMode::Disabled).bind().await.unwrap()
+}
+
+/// The QUIC transport error code a dial ended with, if it was a transport
+/// close (a TLS alert is `0x100 + alert`).
+pub fn transport_code(e: &ConnectError) -> Option<u64> {
+    let conn = match e {
+        ConnectError::Connecting { source: ConnectingError::ConnectionError { source, .. }, .. } => source,
+        ConnectError::Connection { source, .. } => source,
+        _ => return None,
+    };
+    match conn {
+        ConnectionError::ConnectionClosed(c) => Some(u64::from(c.error_code)),
+        _ => None,
+    }
+}
+
+/// TLS alert `no_application_protocol` (120) as a QUIC crypto error.
+pub const NO_ALPN: u64 = 0x100 + 120;

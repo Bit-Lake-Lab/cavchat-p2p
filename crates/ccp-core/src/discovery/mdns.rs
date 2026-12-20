@@ -1,9 +1,10 @@
 //! The multicast DNS daemon (`mdns-sd`), desktop and Android only.
 //!
-//! The host name in our records is the instance name itself
-//! (`cc-<tag>.local.`), so the record never carries the computer's real name.
+//! The host name of our records is random like the instance name
+//! (`cc-<16 hex>.local.`, drawn apart from it), so a record never carries the
+//! computer's real name and two hosts never claim one name.
 
-use mdns_sd::{Receiver, ServiceDaemon, ServiceEvent, ServiceInfo, TxtProperty};
+use mdns_sd::{DaemonEvent, Receiver, ServiceDaemon, ServiceEvent, ServiceInfo, TxtProperty};
 
 use super::RawRecord;
 use super::crypto::SERVICE_TYPE;
@@ -41,10 +42,11 @@ impl Mdns {
         Ok(d)
     }
 
-    /// Advertises `instance` on `port` with `txt`; returns the full name.
-    pub fn register(&mut self, instance: &str, port: u16, txt: Vec<(String, String)>) -> Result<String> {
+    /// Advertises `instance` with addresses under `host` (`cc-….local.`) on
+    /// `port` with `txt`; returns the full name.
+    pub fn register(&mut self, instance: &str, host: &str, port: u16, txt: Vec<(String, String)>) -> Result<String> {
         let props: Vec<TxtProperty> = txt.into_iter().map(TxtProperty::from).collect();
-        let info = ServiceInfo::new(SERVICE_TYPE, instance, &format!("{instance}.local."), "", port, props)
+        let info = ServiceInfo::new(SERVICE_TYPE, instance, &format!("{host}.local."), "", port, props)
             .map_err(|_| unavailable("record"))?
             .enable_addr_auto();
         let fullname = info.get_fullname().to_owned();
@@ -56,6 +58,12 @@ impl Mdns {
         if let Some(d) = &self.daemon {
             let _ = d.unregister(fullname);
         }
+    }
+
+    /// The daemon's own events, among them the names it changed after a
+    /// conflict.
+    pub fn monitor(&mut self) -> Result<Receiver<DaemonEvent>> {
+        self.daemon()?.monitor().map_err(|_| unavailable("monitor"))
     }
 
     /// Starts browsing; the receiver yields what is found and removed.
@@ -98,5 +106,16 @@ pub fn browsed(event: ServiceEvent) -> Option<Browsed> {
         }
         ServiceEvent::ServiceRemoved(_, fullname) => Some(Browsed::Removed(fullname)),
         _ => None,
+    }
+}
+
+/// Whether the daemon renamed one of `names` (full instance name or host
+/// name) after a conflict.
+pub fn renamed(event: &DaemonEvent, names: &[&str]) -> bool {
+    match event {
+        DaemonEvent::NameChange(c) => {
+            names.iter().any(|n| c.original.trim_end_matches('.').eq_ignore_ascii_case(n.trim_end_matches('.')))
+        }
+        _ => false,
     }
 }

@@ -174,3 +174,75 @@ fn two_sidecars_carry_a_stream() {
     assert_eq!(closed["stream_id"], hs);
     assert!(host.close().success());
 }
+
+/// A peer that stops reading holds back only that stream's writes: past the
+/// stream's budget they are answered `BUSY` at once, and stdin keeps
+/// moving (other commands answer at once). When the peer reads again, every
+/// queued write goes out, in order, and `finish` after them.
+#[test]
+fn a_stalled_stream_never_blocks_stdin() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    // The host is an engine in this process that does not take its events
+    // until told to: its receive budget fills and QUIC stops the client.
+    let host = ccp_core::Engine::new();
+    let h: Value =
+        serde_json::from_str(&rt.block_on(host.request("start", r#"{"role":"host","no_relays":true}"#, None))).unwrap();
+    let mut client = Sidecar::spawn();
+    let c = client.ok("start", json!({ "role": "client", "no_relays": true }));
+    let allow = json!({ "endpoint_id": c["endpoint_id"], "offer": "o1" }).to_string();
+    rt.block_on(host.request("allow", &allow, None));
+    let port = h["port"].as_u64().unwrap();
+    let r = client
+        .ok("dial_path", json!({ "endpoint_id": h["endpoint_id"], "direct_addrs": [format!("127.0.0.1:{port}")] }));
+    let cs = r["stream_id"].as_u64().unwrap();
+
+    let chunk = |i: usize| vec![i as u8; 2 * 1024 * 1024];
+    let mut ids = Vec::new();
+    let mut busy = None;
+    for i in 0..40 {
+        let id = client.submit("write", json!({ "stream_id": cs }), Some(&b64(&chunk(i))));
+        std::thread::sleep(Duration::from_millis(20));
+        while let Ok(v) = client.lines.try_recv() {
+            if v["code"] == "BUSY" {
+                busy = Some(v["id"].as_u64().unwrap());
+            } else {
+                client.backlog.push(v);
+            }
+        }
+        if busy.is_some() {
+            break;
+        }
+        ids.push(id);
+    }
+    let busy = busy.expect("no BUSY with the peer stalled");
+    assert!(!ids.contains(&busy));
+    let t0 = Instant::now();
+    assert_eq!(client.ok("status", json!({}))["role"], "client");
+    assert!(t0.elapsed() < Duration::from_secs(1), "stdin was blocked for {:?}", t0.elapsed());
+    let fin = client.submit("finish", json!({ "stream_id": cs }), None);
+
+    // The host reads again: every accepted write arrives, in order.
+    let expected: usize = ids.len() * 2 * 1024 * 1024;
+    let got = rt.block_on(async {
+        let mut got = Vec::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        while tokio::time::Instant::now() < deadline {
+            let Some(e) = host.next_event(Duration::from_millis(500)).await else { continue };
+            match e.kind() {
+                "stream_data" => got.extend_from_slice(e.blob.as_deref().unwrap_or_default()),
+                "stream_end" => break,
+                _ => {}
+            }
+        }
+        got
+    });
+    assert_eq!(got.len(), expected);
+    let want: Vec<u8> = (0..ids.len()).flat_map(chunk).collect();
+    assert!(got == want, "the bytes arrived out of order");
+    for id in ids {
+        assert_eq!(client.wait(|v| v["id"] == id)["written"], 2 * 1024 * 1024);
+    }
+    assert_eq!(client.wait(|v| v["id"] == fin)["ok"], true);
+    assert!(client.close().success());
+    rt.block_on(host.request("shutdown", "", None));
+}
