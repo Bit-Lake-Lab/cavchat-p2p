@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use iroh::endpoint::{ConnectionError, presets};
-use iroh::{Endpoint, EndpointAddr, RelayMode, TransportAddr};
+use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey, TransportAddr};
 use serde_json::json;
 
 use super::*;
@@ -60,9 +60,17 @@ async fn allowlisted_dial_carries_bytes_both_ways() {
     assert_eq!(client.req("write", json!({ "stream_id": c, "data": "AA" })).await["code"], "NO_STREAM");
 }
 
+/// An entry for someone else, so the path endpoint keeps offering its ALPN
+/// and a refusal happens in the gate.
+async fn open_offer_for_a_stranger(host: &Dev) {
+    let stranger = SecretKey::generate().public().to_string();
+    host.ok("allow", json!({ "endpoint_id": stranger, "offer": "other", "expires_in_ms": 300_000 })).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn endpoint_not_in_the_allowlist_is_refused_in_the_handshake() {
     let (host, client) = pair().await;
+    open_offer_for_a_stranger(&host).await;
     let r = dial(&client, &host).await;
     // The handshake completes on the client's side before the host's hook
     // closes it, so the dial may still return; the stream dies either way.
@@ -81,6 +89,61 @@ async fn endpoint_not_in_the_allowlist_is_refused_in_the_handshake() {
     host.no_event(Duration::from_millis(500), kind("stream_opened")).await;
 }
 
+/// DIRECT.md §5.1: without an open offer the path endpoint offers no ALPN,
+/// so a prober's handshake ends at ALPN negotiation, before the host's
+/// certificate (its device key) is sent; open connections outlive the
+/// change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_path_alpn_is_offered_only_while_an_offer_is_open() {
+    let (host, client) = pair().await;
+    let raw = raw_endpoint().await;
+    let target: iroh::EndpointId = host.id.parse().unwrap();
+    let addr = EndpointAddr::from_parts(target, [TransportAddr::Ip(host.loopback().parse().unwrap())]);
+    // No offer: a TLS alert (no_application_protocol) while the server reads
+    // the ClientHello. Had the server sent its certificate, the hook would
+    // close with application code 1 instead.
+    let e = raw.connect(addr.clone(), ALPN_PATH).await.expect_err("no offer is open");
+    assert_eq!(transport_code(&e), Some(NO_ALPN), "{e:?}");
+    host.no_event(Duration::from_millis(300), kind("rejected")).await;
+
+    // An offer opens the protocol, for the allowlisted endpoint.
+    host.ok("allow", json!({ "endpoint_id": client.id, "offer": "o1" })).await;
+    let c = sid(&client.ok("dial_path", json!({ "endpoint_id": host.id, "direct_addrs": [host.loopback()] })).await);
+    client.write(c, b"before").await;
+    let h = sid(&host.event(kind("stream_opened")).await.json);
+    assert_eq!(host.read(h, 6).await, b"before");
+
+    // The offer is used: the protocol closes to new handshakes, the open
+    // stream keeps going both ways.
+    assert_eq!(host.ok("disallow", json!({ "offer": "o1" })).await["entries"], 0);
+    let e = raw.connect(addr.clone(), ALPN_PATH).await.expect_err("the offer was used");
+    assert_eq!(transport_code(&e), Some(NO_ALPN), "{e:?}");
+    client.write(c, b"after").await;
+    assert_eq!(host.read(h, 5).await, b"after");
+    host.write(h, b"ok").await;
+    assert_eq!(client.read(c, 2).await, b"ok");
+
+    // Expiry closes it too.
+    let clock = Arc::new(ManualClock::new(1_766_100_000));
+    let h2 = Dev::start_with("host", Net::Loopback, json!({}), clock.clone()).await;
+    h2.ok("allow", json!({ "endpoint_id": client.id, "offer": "o2", "expires_in_ms": 60_000 })).await;
+    clock.advance(Duration::from_secs(61));
+    let target2: iroh::EndpointId = h2.id.parse().unwrap();
+    let addr2 = EndpointAddr::from_parts(target2, [TransportAddr::Ip(h2.loopback().parse().unwrap())]);
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        // Until the next sweep the hook refuses (the handshake may finish on
+        // our side first); after it, the ALPN is gone.
+        let r = raw.connect(addr2.clone(), ALPN_PATH).await;
+        if matches!(&r, Err(e) if transport_code(e) == Some(NO_ALPN)) {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "the ALPN stayed after expiry: {:?}", r.err());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    raw.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn entries_leave_on_expiry_and_on_disallow() {
     let clock = Arc::new(ManualClock::new(1_766_100_000));
@@ -88,6 +151,7 @@ async fn entries_leave_on_expiry_and_on_disallow() {
     let client = Dev::start("client", Net::Loopback).await;
     host.ok("allow", json!({ "endpoint_id": client.id, "offer": "o1", "expires_in_ms": 60_000 })).await;
     clock.advance(Duration::from_secs(61));
+    open_offer_for_a_stranger(&host).await;
     let r = dial(&client, &host).await;
     if r["ok"] == true {
         client.event(stream_event("stream_closed", sid(&r))).await;
@@ -97,6 +161,7 @@ async fn entries_leave_on_expiry_and_on_disallow() {
     host.ok("allow", json!({ "endpoint_id": client.id, "offer": "o2", "channel": "ch_9" })).await;
     let removed = host.ok("disallow", json!({ "channel": "ch_9" })).await;
     assert_eq!(removed["removed"], 1);
+    assert_eq!(removed["closed"], 0);
     let r = dial(&client, &host).await;
     if r["ok"] == true {
         client.event(stream_event("stream_closed", sid(&r))).await;
@@ -104,28 +169,66 @@ async fn entries_leave_on_expiry_and_on_disallow() {
     assert_eq!(host.event(kind("rejected")).await.json["reason"], "not_allowed");
 
     host.ok("allow", json!({ "endpoint_id": client.id, "offer": "o3" })).await;
-    assert_eq!(host.ok("status", json!({})).await["allowlist"], 1);
+    assert_eq!(host.ok("status", json!({})).await["allowlist"], 2);
     let r = dial(&client, &host).await;
     assert_eq!(r["ok"], true, "{r}");
     client.write(sid(&r), b"x").await;
     host.event(kind("stream_opened")).await;
 }
 
+/// `disallow` leaves open streams alone unless asked: with `close_open`
+/// it closes the streams the removed entries admitted (DIRECT.md §1 rule 8).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn disallow_closes_open_streams_when_asked() {
+    let (host, client) = pair().await;
+    let other = Dev::start("client", Net::Loopback).await;
+    host.ok("allow", json!({ "endpoint_id": client.id, "offer": "o1", "channel": "ch_a" })).await;
+    host.ok("allow", json!({ "endpoint_id": other.id, "offer": "o2", "channel": "ch_b" })).await;
+    let c = sid(&dial(&client, &host).await);
+    client.write(c, b"x").await;
+    let h = sid(&host.event(kind("stream_opened")).await.json);
+    let o = sid(&dial(&other, &host).await);
+    other.write(o, b"y").await;
+    let ho = sid(&host.event(kind("stream_opened")).await.json);
+    assert_eq!(host.ok("stream_info", json!({ "stream_id": h })).await["offers"], json!(["o1"]));
+
+    // Without close_open the stream stays.
+    host.ok("allow", json!({ "endpoint_id": client.id, "offer": "o3", "channel": "ch_a" })).await;
+    let r = host.ok("disallow", json!({ "offer": "o3" })).await;
+    assert_eq!((r["removed"].as_u64(), r["closed"].as_u64()), (Some(1), Some(0)));
+    host.write(h, b"still").await;
+    assert_eq!(client.read(c, 5).await, b"still");
+
+    // By channel, closing: only that channel's stream ends, with code 1.
+    let r = host.ok("disallow", json!({ "channel": "ch_a", "close_open": true })).await;
+    assert_eq!((r["removed"].as_u64(), r["closed"].as_u64()), (Some(1), Some(1)));
+    assert_eq!(host.event(stream_event("stream_closed", h)).await.json["reason"], "disallowed");
+    assert_eq!(client.event(stream_event("stream_closed", c)).await.json["code"], close::NOT_ALLOWED);
+    host.write(ho, b"z").await;
+    assert_eq!(other.read(o, 1).await, b"z");
+    assert_eq!(host.req("disallow", json!({ "all": true, "close_open": "yes" })).await["code"], "INVALID_ARGS");
+    let r = host.ok("disallow", json!({ "all": true, "close_open": true })).await;
+    assert_eq!(r["closed"], 1);
+    other.event(stream_event("stream_closed", o)).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn clients_accept_nothing_and_roles_are_enforced() {
     let (host, client) = pair().await;
-    // A raw iroh endpoint dials the client on the path protocol: refused.
+    // A raw iroh endpoint dials the client on the path protocol: the client
+    // drops the attempt unanswered.
     let raw = Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled).bind().await.unwrap();
     let target: iroh::EndpointId = client.id.parse().unwrap();
     let addr = EndpointAddr::from_parts(target, [TransportAddr::Ip(client.loopback().parse().unwrap())]);
-    let refused = match raw.connect(addr, ALPN_PATH).await {
-        Err(_) => true,
-        Ok(conn) => matches!(
+    let refused = match tokio::time::timeout(Duration::from_secs(3), raw.connect(addr, ALPN_PATH)).await {
+        Err(_) | Ok(Err(_)) => true,
+        Ok(Ok(conn)) => matches!(
             tokio::time::timeout(WAIT, conn.closed()).await,
             Ok(ConnectionError::ApplicationClosed(_) | ConnectionError::ConnectionClosed(_))
         ),
     };
     assert!(refused);
+    assert!(client.ok("status", json!({})).await["incoming"]["ignored"].as_u64().unwrap() >= 1);
     client.no_event(Duration::from_millis(300), kind("stream_opened")).await;
     raw.close().await;
 

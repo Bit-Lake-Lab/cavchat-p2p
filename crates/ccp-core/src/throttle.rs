@@ -1,6 +1,7 @@
-//! Failure throttle for `cavcode/local/1` (DIRECT.md §5.4 step 2): an endpoint
-//! that fails the certificate exchange 10 times within a minute is refused for
-//! a minute. Pure and bounded.
+//! Failure throttle for `cavcode/local/1` (DIRECT.md §5.4 step 2): a source
+//! (an IPv4 address or an IPv6 /64) that fails the certificate exchange 10
+//! times within a minute is refused for a minute. Generic over the key; pure
+//! and bounded.
 
 use std::collections::HashMap;
 use std::hash::Hash;

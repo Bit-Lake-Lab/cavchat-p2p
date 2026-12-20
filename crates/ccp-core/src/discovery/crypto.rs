@@ -1,10 +1,11 @@
-//! DNS-SD record cryptography (DIRECT.md §5.3): the hourly instance name and
-//! the encrypted TXT field `n`. Pure.
+//! DNS-SD record cryptography (DIRECT.md §5.3): random names and the
+//! encrypted TXT field `n`. Pure apart from the random names.
 
 use std::collections::HashMap;
 
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
-use ring::{hkdf, hmac};
+use ring::hkdf;
+use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -20,28 +21,45 @@ pub const NONCE_LEN: usize = 12;
 pub const TXT_CHUNK: usize = 250;
 pub const MAX_TXT_CHUNKS: usize = 4;
 const MAX_DEV_CHARS: usize = 256;
-const INSTANCE_PREFIX: &str = "cc-";
-const TAG_LEN: usize = 32;
+const NAME_PREFIX: &str = "cc-";
+/// Random bytes of a name (16 hex digits).
+const NAME_BYTES: usize = 8;
+const ENDPOINT_ID_BYTES: usize = 32;
+/// Records a reader keeps at most.
+pub const MAX_RECORDS: usize = 32;
 
 /// `floor(unix seconds / 3600)`.
 pub fn epoch(unix: i64) -> i64 {
     unix.div_euclid(3600)
 }
 
-/// `"cc-"` and the first 16 hex digits of
-/// `HMAC-SHA256(discovery_key, "cavcode-discovery/1|" || epoch)`.
-pub fn instance_name(discovery_key: &[u8; 32], epoch: i64) -> String {
-    let key = hmac::Key::new(hmac::HMAC_SHA256, discovery_key);
-    let tag = hmac::sign(&key, format!("cavcode-discovery/1|{epoch}").as_bytes());
-    format!("{INSTANCE_PREFIX}{}", hex(&tag.as_ref()[..8]))
+/// The randomness failed: nothing may be advertised.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoRandom;
+
+/// `buf` filled from the system CSPRNG.
+pub fn fill_random(buf: &mut [u8]) -> Result<(), NoRandom> {
+    SystemRandom::new().fill(buf).map_err(|_| NoRandom)
 }
 
-/// The epoch among `now − 1`, `now`, `now + 1` whose instance name is
-/// `instance` (case-insensitive), if any.
-pub fn match_epoch(discovery_key: &[u8; 32], instance: &str, now_epoch: i64) -> Option<i64> {
-    [now_epoch, now_epoch - 1, now_epoch + 1]
-        .into_iter()
-        .find(|e| instance_name(discovery_key, *e).eq_ignore_ascii_case(instance))
+/// A name for an instance or an mDNS host: `"cc-"` and 16 random lowercase
+/// hex digits. It means nothing and links to nothing.
+pub fn random_name() -> Result<String, NoRandom> {
+    let mut b = [0u8; NAME_BYTES];
+    fill_random(&mut b)?;
+    Ok(format!("{NAME_PREFIX}{}", hex(&b)))
+}
+
+/// Whether `name` has the form of [`random_name`].
+pub fn is_name(name: &str) -> bool {
+    name.strip_prefix(NAME_PREFIX).is_some_and(|h| {
+        h.len() == NAME_BYTES * 2 && h.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+    })
+}
+
+/// The epochs a reader in `now_epoch` tries, in order.
+pub fn reader_epochs(now_epoch: i64) -> [i64; 3] {
+    [now_epoch - 1, now_epoch, now_epoch + 1]
 }
 
 /// `HKDF-SHA256(ikm = discovery_key, salt = epoch (decimal ASCII), info = "cavcode-discovery/1 name", L = 32)`.
@@ -69,7 +87,7 @@ impl Record {
         self.name.chars().count() <= MAX_NAME_CHARS
             && !self.dev.is_empty()
             && self.dev.chars().count() <= MAX_DEV_CHARS
-            && self.endpoint_id.len() == TAG_LEN * 2
+            && self.endpoint_id.len() == ENDPOINT_ID_BYTES * 2
             && self.endpoint_id.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
     }
 
@@ -142,6 +160,13 @@ pub fn open(discovery_key: &[u8; 32], epoch: i64, n: &str) -> Result<Record, Dis
         return Err(DiscoveryError);
     }
     Ok(record)
+}
+
+/// Tries `n` with the keys of `now_epoch − 1`, `now_epoch` and
+/// `now_epoch + 1` (at most three AES-GCM opens); the epoch that opened it
+/// and the record, if one did.
+pub fn try_open(discovery_key: &[u8; 32], now_epoch: i64, n: &str) -> Option<(i64, Record)> {
+    reader_epochs(now_epoch).into_iter().find_map(|e| open(discovery_key, e, n).ok().map(|r| (e, r)))
 }
 
 fn txt_key(i: usize) -> String {
@@ -219,16 +244,26 @@ mod tests {
     }
 
     #[test]
-    fn names_rotate_and_match_neighbouring_epochs() {
-        let a = instance_name(&KEY, 100);
-        assert!(a.starts_with("cc-") && a.len() == 19);
-        assert_ne!(a, instance_name(&KEY, 101));
-        assert_ne!(a, instance_name(&[8u8; 32], 100));
-        assert_eq!(match_epoch(&KEY, &a, 100), Some(100));
-        assert_eq!(match_epoch(&KEY, &a, 101), Some(100));
-        assert_eq!(match_epoch(&KEY, &a.to_uppercase(), 99), Some(100));
-        assert_eq!(match_epoch(&KEY, &a, 102), None);
-        assert_eq!(match_epoch(&[8u8; 32], &a, 100), None);
+    fn names_are_random_and_well_formed() {
+        let a = random_name().unwrap();
+        let b = random_name().unwrap();
+        assert!(is_name(&a) && is_name(&b), "{a} {b}");
+        assert_ne!(a, b);
+        assert!(!is_name("cc-0123"));
+        assert!(!is_name("cc-0123456789ABCDEF"));
+        assert!(!is_name("xx-0123456789abcdef"));
+    }
+
+    #[test]
+    fn readers_open_records_of_neighbouring_epochs_only() {
+        let r = record("Mac");
+        let n = seal(&KEY, 100, [2u8; 12], &r).unwrap();
+        assert_eq!(try_open(&KEY, 99, &n), Some((100, r.clone())));
+        assert_eq!(try_open(&KEY, 100, &n), Some((100, r.clone())));
+        assert_eq!(try_open(&KEY, 101, &n), Some((100, r)));
+        assert_eq!(try_open(&KEY, 98, &n), None);
+        assert_eq!(try_open(&KEY, 102, &n), None);
+        assert_eq!(try_open(&[8u8; 32], 100, &n), None);
     }
 
     #[test]

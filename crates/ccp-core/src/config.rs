@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use iroh::{EndpointId, RelayUrl, SecretKey};
 use serde_json::Value;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::cert::{MAX_REVOKED, Role};
 use crate::error::{EngineError, Result};
@@ -62,13 +63,40 @@ pub fn secret_key(p: &Value) -> Result<Option<SecretKey>> {
     match p.get("secret_key") {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) => {
-            let bytes: [u8; 32] = b64_decode_lenient(s)
-                .and_then(|b| b.try_into().ok())
-                .ok_or_else(|| EngineError::invalid("secret_key must be 32 bytes in base64url"))?;
+            let bytes =
+                secret_bytes(s).ok_or_else(|| EngineError::invalid("secret_key must be 32 bytes in base64url"))?;
             Ok(Some(SecretKey::from_bytes(&bytes)))
         }
         _ => Err(EngineError::invalid("secret_key must be a string")),
     }
+}
+
+/// 32 secret bytes from base64(url); every copy is wiped on drop.
+fn secret_bytes(s: &str) -> Option<Zeroizing<[u8; 32]>> {
+    let decoded = Zeroizing::new(b64_decode_lenient(s)?);
+    let mut out = Zeroizing::new([0u8; 32]);
+    if decoded.len() != 32 {
+        return None;
+    }
+    out.copy_from_slice(&decoded);
+    Some(out)
+}
+
+/// Wipes the secrets a command's parameters carried (`secret_key`,
+/// `discovery_key`) once the command has run.
+pub fn wipe_secrets(p: &mut Value) {
+    for k in ["secret_key", "discovery_key"] {
+        if let Some(Value::String(s)) = p.get_mut(k) {
+            s.zeroize();
+        }
+    }
+}
+
+/// A relay URL: `https://` always, `http://` only in debug builds (local
+/// test relays); release builds never talk to a relay in clear text.
+pub fn relay(s: &str) -> Option<RelayUrl> {
+    let allowed = s.starts_with("https://") || (cfg!(debug_assertions) && s.starts_with("http://"));
+    if allowed { s.parse().ok() } else { None }
 }
 
 pub fn relays(p: &Value) -> Result<Vec<RelayUrl>> {
@@ -78,12 +106,7 @@ pub fn relays(p: &Value) -> Result<Vec<RelayUrl>> {
         return Err(EngineError::invalid("at most 8 relays"));
     }
     list.iter()
-        .map(|u| {
-            u.as_str()
-                .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
-                .and_then(|s| s.parse::<RelayUrl>().ok())
-                .ok_or_else(|| EngineError::invalid("a relay is an http(s) URL"))
-        })
+        .map(|u| u.as_str().and_then(relay).ok_or_else(|| EngineError::invalid("a relay is an https URL")))
         .collect()
 }
 
@@ -91,7 +114,7 @@ pub fn relay_url(p: &Value) -> Result<Option<RelayUrl>> {
     match p.get("relay_url") {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) => {
-            s.parse::<RelayUrl>().map(Some).map_err(|_| EngineError::invalid("relay_url is not a URL"))
+            relay(s).map(Some).ok_or_else(|| EngineError::invalid("relay_url is not an https URL"))
         }
         _ => Err(EngineError::invalid("relay_url must be a string or null")),
     }
@@ -133,9 +156,8 @@ pub fn revoked(p: &Value) -> Result<HashSet<String>> {
 pub fn discovery_key(p: &Value) -> Result<Option<[u8; 32]>> {
     match p.get("discovery_key") {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::String(s)) => b64_decode_lenient(s)
-            .and_then(|b| b.try_into().ok())
-            .map(Some)
+        Some(Value::String(s)) => secret_bytes(s)
+            .map(|k| Some(*k))
             .ok_or_else(|| EngineError::invalid("discovery_key must be 32 bytes in base64url")),
         _ => Err(EngineError::invalid("discovery_key must be a string")),
     }
@@ -188,6 +210,16 @@ mod tests {
         assert!(c.secret_key.is_none());
         assert!(StartConfig::parse(&json!({ "role": "server" })).is_err());
         assert!(StartConfig::parse(&json!({ "role": "client", "relays": ["ftp://x"] })).is_err());
+        // Clear-text relays only in debug builds (local test relays).
+        let http = StartConfig::parse(&json!({ "role": "client", "relays": ["http://127.0.0.1:3340"] }));
+        assert_eq!(http.is_ok(), cfg!(debug_assertions));
+        assert_eq!(relay("http://127.0.0.1:3340").is_some(), cfg!(debug_assertions));
+        assert!(relay("https://relay.example.com").is_some());
+        let mut p = json!({ "secret_key": "c2VjcmV0", "discovery_key": "a2V5", "role": "host" });
+        wipe_secrets(&mut p);
+        assert_eq!(p["secret_key"], "");
+        assert_eq!(p["discovery_key"], "");
+        assert_eq!(p["role"], "host");
         assert!(StartConfig::parse(&json!({ "role": "client", "no_relays": true })).unwrap().no_relays);
         let both = json!({ "role": "client", "no_relays": true, "relays": ["https://relay.example.com"] });
         assert!(StartConfig::parse(&both).is_err());

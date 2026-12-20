@@ -87,6 +87,9 @@ pub enum CertError {
     BadKey,
     WrongKey,
     Revoked,
+    /// The `bind` of a local session does not verify with the certificate's
+    /// key, role and this connection (DIRECT.md §5.4 step 4).
+    BadBind,
 }
 
 impl CertError {
@@ -102,6 +105,7 @@ impl CertError {
             CertError::BadKey => "bad_key",
             CertError::WrongKey => "wrong_key",
             CertError::Revoked => "revoked",
+            CertError::BadBind => "bad_bind",
         }
     }
 }
@@ -196,8 +200,8 @@ pub struct Verifier<'a> {
 }
 
 impl Verifier<'_> {
-    /// Every check of §5.2 except the binding to the connection's endpoint
-    /// key: signature under the pinned authority of its `kid`, `v` is 1, now
+    /// Every check of §5.2 on the certificate itself (a local session also
+    /// checks its `bind`, in `local.rs`): signature under the pinned authority of its `kid`, `v` is 1, now
     /// within `[iat − 5 min, exp]`, the expected role, the checker's `acct`,
     /// a 32-byte Ed25519 key, `sid` not revoked.
     pub fn verify(&self, cert: &str, role: Role, now: i64) -> Result<CertPayload, CertError> {
@@ -228,8 +232,8 @@ impl Verifier<'_> {
         Ok(p)
     }
 
-    /// [`Verifier::verify`] plus `key` == the peer's endpoint id on this
-    /// connection.
+    /// [`Verifier::verify`] plus `key` == `peer` (the device's own
+    /// certificate against its device key).
     pub fn verify_peer(&self, cert: &str, role: Role, peer: &EndpointId, now: i64) -> Result<CertPayload, CertError> {
         let p = self.verify(cert, role, now)?;
         match cert_key(&p) {
