@@ -12,11 +12,13 @@ It implements phases 2 and 3 of the direct-connections contract
   announced for its open offers, checked in iroh's handshake hooks; streams
   report whether they run direct or through a relay, on this network or
   across the internet.
-- **local sessions** (`cavcode/local/1`): with no relay at all, both sides
-  prove with account certificates that they belong to the same account
-  before the engine hands over the stream.
-- **discovery**: encrypted DNS-SD records whose names rotate every hour and
-  that only devices of the account can read.
+- **local sessions** (`cavcode/local/1`): on separate local endpoints with
+  a fresh key every hour, from private addresses only and with no relay at
+  all, both sides prove with account certificates bound to the connection
+  that they belong to the same account before the engine hands over the
+  stream.
+- **discovery**: encrypted DNS-SD records under random names that only
+  devices of the account can read, naming the hour's local endpoint.
 
 | Crate | What it is |
 | --- | --- |
@@ -34,6 +36,9 @@ scripts/build-all.sh          # every artifact, see the script's header
 ```
 
 `tests/vectors/direct-vectors.json` is a copy of the cross-language vectors
-of cavchat-cloud (`docs/direct-vectors.json`); refresh it when they change.
+of cavchat-cloud (`docs/direct-vectors.json`, as of cavchat-cloud #25);
+refresh it when they change. `cargo test` checks every section of it:
+certificates, discovery records and reads, local binds and `path.cert`
+checks, private addresses.
 
 Proprietary. Copyright (c) 2026 Bit Lake Lab. See `LICENSE` and `NOTICE`.
