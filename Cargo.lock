@@ -378,6 +378,7 @@ dependencies = [
  "jni 0.21.1",
  "serde_json",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]

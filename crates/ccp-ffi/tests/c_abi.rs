@@ -121,3 +121,49 @@ fn two_engines_through_the_c_abi() {
     client.event(|e| e["type"] == "stream_closed" && e["stream_id"] == cs);
     assert_eq!(client.write(cs, b"x"), CCP_WRITE_NO_STREAM);
 }
+
+/// Freeing an engine while other threads wait in `ccp_next_event` and call
+/// `ccp_request` is safe: their calls end, nothing dangles, and the freed
+/// handle answers with errors afterwards.
+#[test]
+fn free_while_other_threads_use_the_engine() {
+    for _ in 0..3 {
+        let e = Engine::new();
+        e.ok("start", json!({ "role": "client", "no_relays": true }));
+        let raw = e.0 as usize;
+        let waiters: Vec<_> = (0..3)
+            .map(|i| {
+                std::thread::spawn(move || {
+                    let p = raw as *mut CcpEngine;
+                    let deadline = Instant::now() + Duration::from_millis(1500);
+                    while Instant::now() < deadline {
+                        if i == 0 {
+                            let m = CString::new("status").unwrap();
+                            let out = unsafe { ccp_request(p, m.as_ptr(), std::ptr::null(), std::ptr::null(), 0) };
+                            let _ = unsafe { take_string(out) };
+                        } else {
+                            let out = unsafe { ccp_next_event(p, 200, std::ptr::null_mut(), std::ptr::null_mut()) };
+                            if !out.is_null() {
+                                unsafe { ccp_free_string(out) };
+                            }
+                        }
+                    }
+                })
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(100));
+        drop(e);
+        for w in waiters {
+            w.join().expect("a thread crashed after the engine was freed");
+        }
+        // The freed handle is an unknown engine now, and freeing it again
+        // does nothing.
+        let p = raw as *mut CcpEngine;
+        let m = CString::new("status").unwrap();
+        let v = unsafe { take_string(ccp_request(p, m.as_ptr(), std::ptr::null(), std::ptr::null(), 0)) };
+        assert!(v.contains("INVALID_ARGS"), "{v}");
+        assert!(unsafe { ccp_next_event(p, 0, std::ptr::null_mut(), std::ptr::null_mut()) }.is_null());
+        assert_eq!(unsafe { ccp_write(p, 1, b"x".as_ptr(), 1) }, CCP_WRITE_INVALID);
+        unsafe { ccp_engine_free(p) };
+    }
+}

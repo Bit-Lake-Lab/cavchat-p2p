@@ -9,11 +9,19 @@
 //! Strings and bytes returned are freed with [`ccp_free_string`] and
 //! [`ccp_free_bytes`].
 //!
+//! Engine handles, in C and in JNI, are ids in one registry, never pointers
+//! the library dereferences: freeing an engine while another thread waits
+//! in `ccp_next_event` leaves nothing dangling (that call returns when its
+//! wait ends, and the engine shuts down with the last reference).
+//!
 //! The handle and runtime design follows the Neo Mambí engine's FFI
 //! (`neo_mambi_p2p/crates/nmp-ffi`); see `NOTICE`.
 
+use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -112,33 +120,74 @@ pub fn event_json(event: &Event) -> String {
     event.json.to_string()
 }
 
+/// The live engines by id, for C and JNI.
+pub(crate) mod registry {
+    use super::*;
+
+    fn map() -> &'static Mutex<HashMap<u64, Arc<Handle>>> {
+        static R: OnceLock<Mutex<HashMap<u64, Arc<Handle>>>> = OnceLock::new();
+        R.get_or_init(Default::default)
+    }
+
+    // 0 is never an id (NULL in C).
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+
+    pub fn insert(handle: Handle) -> u64 {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        map().lock().unwrap_or_else(|p| p.into_inner()).insert(id, Arc::new(handle));
+        id
+    }
+
+    pub fn get(id: u64) -> Option<Arc<Handle>> {
+        map().lock().unwrap_or_else(|p| p.into_inner()).get(&id).cloned()
+    }
+
+    pub fn remove(id: u64) -> Option<Arc<Handle>> {
+        map().lock().unwrap_or_else(|p| p.into_inner()).remove(&id)
+    }
+}
+
 // ---- C ABI ----
 
-/// Opaque engine for C.
-pub struct CcpEngine(Handle);
+/// Opaque engine for C: a registry id carried as a pointer, never
+/// dereferenced.
+pub struct CcpEngine {
+    _private: [u8; 0],
+}
+
+fn engine_id(engine: *mut CcpEngine) -> u64 {
+    engine as usize as u64
+}
+
+fn engine(engine: *mut CcpEngine) -> Option<Arc<Handle>> {
+    if engine.is_null() { None } else { registry::get(engine_id(engine)) }
+}
 
 /// Creates a stopped engine (send it `start`). NULL if the runtime could
 /// not be created.
 #[unsafe(no_mangle)]
 pub extern "C" fn ccp_engine_new() -> *mut CcpEngine {
     match catch_unwind(Handle::new) {
-        Ok(Some(h)) => Box::into_raw(Box::new(CcpEngine(h))),
+        Ok(Some(h)) => registry::insert(h) as usize as *mut CcpEngine,
         _ => std::ptr::null_mut(),
     }
 }
 
-/// Shuts the engine down and frees it. No other thread may be using it.
+/// Shuts the engine down and frees it. Safe while other threads still call
+/// it: their calls end with an error (or when their wait ends) and the
+/// engine stops with the last of them. A freed or unknown handle is
+/// ignored.
 ///
 /// # Safety
-/// `engine` comes from [`ccp_engine_new`] and is not used afterwards.
+/// `engine` comes from [`ccp_engine_new`] (or is NULL).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ccp_engine_free(engine: *mut CcpEngine) {
     if engine.is_null() {
         return;
     }
-    // SAFETY: created by ccp_engine_new with Box::into_raw.
-    let boxed = unsafe { Box::from_raw(engine) };
-    let _ = catch_unwind(AssertUnwindSafe(move || drop(boxed)));
+    let handle = registry::remove(engine_id(engine));
+    // The (blocking) shutdown happens outside the registry lock.
+    let _ = catch_unwind(AssertUnwindSafe(move || drop(handle)));
 }
 
 /// Runs a command (blocking). Returns JSON `{"ok":true,…}` or
@@ -155,8 +204,8 @@ pub unsafe extern "C" fn ccp_request(
     blob: *const u8,
     blob_len: usize,
 ) -> *mut c_char {
-    let Some(engine) = (unsafe { engine.as_ref() }) else {
-        return to_c(r#"{"ok":false,"code":"INVALID_ARGS","message":"null engine"}"#);
+    let Some(engine) = self::engine(engine) else {
+        return to_c(r#"{"ok":false,"code":"INVALID_ARGS","message":"no such engine"}"#);
     };
     // SAFETY: the host passes valid C strings.
     let method = unsafe { c_str(method) };
@@ -167,7 +216,12 @@ pub unsafe extern "C" fn ccp_request(
         // SAFETY: the host guarantees `blob_len` readable bytes.
         Some(Bytes::copy_from_slice(unsafe { std::slice::from_raw_parts(blob, blob_len) }))
     };
-    to_c(&engine.0.request(&method, &json, blob))
+    let reply = engine.request(&method, &json, blob);
+    if method == "start" {
+        // The parameters may carry the secret key.
+        wipe(json);
+    }
+    to_c(&reply)
 }
 
 /// Waits up to `timeout_ms` for the next event (blocking). NULL if none
@@ -195,8 +249,8 @@ pub unsafe extern "C" fn ccp_next_event(
             *blob_len = 0;
         }
     }
-    let Some(engine) = (unsafe { engine.as_ref() }) else { return std::ptr::null_mut() };
-    let Some(event) = engine.0.next_event(timeout_ms) else { return std::ptr::null_mut() };
+    let Some(engine) = self::engine(engine) else { return std::ptr::null_mut() };
+    let Some(event) = engine.next_event(timeout_ms) else { return std::ptr::null_mut() };
     if let Some(bytes) = event.blob.as_ref().filter(|b| !b.is_empty())
         && !blob.is_null()
         && !blob_len.is_null()
@@ -220,7 +274,7 @@ pub unsafe extern "C" fn ccp_next_event(
 /// `data` points to `len` readable bytes (or is NULL with `len == 0`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ccp_write(engine: *mut CcpEngine, stream_id: u64, data: *const u8, len: usize) -> i64 {
-    let Some(engine) = (unsafe { engine.as_ref() }) else { return CCP_WRITE_INVALID };
+    let Some(engine) = self::engine(engine) else { return CCP_WRITE_INVALID };
     let data = if len == 0 {
         Bytes::new()
     } else if data.is_null() {
@@ -229,7 +283,7 @@ pub unsafe extern "C" fn ccp_write(engine: *mut CcpEngine, stream_id: u64, data:
         // SAFETY: the host guarantees `len` readable bytes.
         Bytes::copy_from_slice(unsafe { std::slice::from_raw_parts(data, len) })
     };
-    engine.0.write(stream_id, data)
+    engine.write(stream_id, data)
 }
 
 /// Frees a string returned by this library.
@@ -268,6 +322,11 @@ unsafe fn c_str(p: *const c_char) -> String {
     }
     // SAFETY: the caller guarantees a valid C string.
     unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
+}
+
+/// Overwrites a copy that held secret material before it is freed.
+pub(crate) fn wipe(mut s: String) {
+    zeroize::Zeroize::zeroize(&mut s);
 }
 
 fn to_c(s: &str) -> *mut c_char {

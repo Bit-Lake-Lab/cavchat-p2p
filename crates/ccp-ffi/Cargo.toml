@@ -19,6 +19,7 @@ jni = ["dep:jni"]
 [dependencies]
 ccp-core = { path = "../ccp-core" }
 bytes.workspace = true
+zeroize.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "time", "sync"] }
 jni = { version = "0.21", optional = true, default-features = false }
 

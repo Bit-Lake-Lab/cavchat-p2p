@@ -16,26 +16,17 @@
 //! thread waits in `nextEvent` leaves nothing dangling; that thread returns
 //! when its wait ends and the engine shuts down with the last reference.
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 
 use bytes::Bytes;
 use jni::JNIEnv;
 use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jbyteArray, jint, jlong, jstring};
 
-use crate::{CCP_WRITE_INVALID, CCP_WRITE_NO_STREAM, Handle, event_json};
-
-fn registry() -> &'static Mutex<HashMap<i64, Arc<Handle>>> {
-    static R: OnceLock<Mutex<HashMap<i64, Arc<Handle>>>> = OnceLock::new();
-    R.get_or_init(Default::default)
-}
-
-static NEXT: AtomicI64 = AtomicI64::new(1);
+use crate::{CCP_WRITE_INVALID, CCP_WRITE_NO_STREAM, Handle, event_json, registry, wipe};
 
 fn get(h: jlong) -> Option<Arc<Handle>> {
-    registry().lock().unwrap_or_else(|p| p.into_inner()).get(&h).cloned()
+    u64::try_from(h).ok().and_then(registry::get)
 }
 
 fn new_jstring(env: &mut JNIEnv, s: &str) -> jstring {
@@ -52,14 +43,12 @@ fn jstr(env: &mut JNIEnv, s: &JString) -> String {
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_bitlakelab_cavchat_p2p_CcpNative_create(_env: JNIEnv, _c: JClass) -> jlong {
     let Ok(Some(handle)) = std::panic::catch_unwind(Handle::new) else { return 0 };
-    let h = NEXT.fetch_add(1, Ordering::Relaxed);
-    registry().lock().unwrap_or_else(|p| p.into_inner()).insert(h, Arc::new(handle));
-    h
+    jlong::try_from(registry::insert(handle)).unwrap_or(0)
 }
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_bitlakelab_cavchat_p2p_CcpNative_destroy(_env: JNIEnv, _c: JClass, h: jlong) {
-    let handle = registry().lock().unwrap_or_else(|p| p.into_inner()).remove(&h);
+    let handle = u64::try_from(h).ok().and_then(registry::remove);
     // The (blocking) shutdown happens outside the registry lock.
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(handle)));
 }
@@ -84,6 +73,10 @@ pub extern "system" fn Java_com_bitlakelab_cavchat_p2p_CcpNative_request(
         Some(handle) => handle.request(&method, &json, blob),
         None => r#"{"ok":false,"code":"INVALID_ARGS","message":"unknown handle"}"#.to_owned(),
     };
+    if method == "start" {
+        // The parameters may carry the secret key.
+        wipe(json);
+    }
     new_jstring(&mut env, &out)
 }
 
