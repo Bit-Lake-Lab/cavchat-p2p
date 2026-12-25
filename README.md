@@ -41,4 +41,4 @@ refresh it when they change. `cargo test` checks every section of it:
 certificates, discovery records and reads, local binds and `path.cert`
 checks, private addresses.
 
-Proprietary. Copyright (c) 2026 Bit Lake Lab. See `LICENSE` and `NOTICE`.
+Apache-2.0. Copyright (c) 2026 Bit Lake Lab. See `LICENSE` and `NOTICE`.
