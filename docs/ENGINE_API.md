@@ -3,7 +3,7 @@
 The engine gives CavCode (host) and the CavChat apps (client) authenticated
 byte streams between devices of one CavChat account. It implements the iroh
 parts of the direct-connections contract, `docs/DIRECT.md` in
-`orelvis15/cavchat-cloud`: §4 (iroh path), §5.1 (identities and local
+`Bit-Lake-Lab/cavchat-cloud`: §4 (iroh path), §5.1 (identities and local
 endpoints), §5.2 (certificate checks), §5.3 (discovery) and §5.4 (local
 session), under the security model of §1.
 

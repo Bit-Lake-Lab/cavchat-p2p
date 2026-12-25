@@ -6,7 +6,7 @@ between Ed25519 endpoint keys, hole punching, relay fallback) that CavCode
 and the CavChat apps share.
 
 It implements phases 2 and 3 of the direct-connections contract
-(`docs/DIRECT.md` in `orelvis15/cavchat-cloud`):
+(`docs/DIRECT.md` in `Bit-Lake-Lab/cavchat-cloud`):
 
 - **iroh path** (`cavcode/path/1`): the host admits only the endpoint ids
   announced for its open offers, checked in iroh's handshake hooks; streams
