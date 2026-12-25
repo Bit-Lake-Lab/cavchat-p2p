@@ -1,6 +1,6 @@
 //! cavchat-p2p engine: direct connections between the devices of one CavChat
 //! account, for CavCode remote sessions (contract: `docs/DIRECT.md` in
-//! `orelvis15/cavchat-cloud`, §4 and §5).
+//! `Bit-Lake-Lab/cavchat-cloud`, §4 and §5).
 //!
 //! A path endpoint with the device's Ed25519 key, and local endpoints with
 //! keys made for one hour each. The engine gives its caller authenticated,
